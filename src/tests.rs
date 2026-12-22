@@ -156,7 +156,11 @@ fn overlay() {
         let mut app = App {
             h,
             icon: view::icon(),
-            settings: Settings { from: None, to: 1 },
+            settings: Settings {
+                from: None,
+                to: 1,
+                second: 0,
+            },
             selecting: false,
             copy_only: false,
             path: Vec::new(),
@@ -221,7 +225,7 @@ fn overlay() {
         assert!(view::showing());
         let bottom = view::field(h, 1);
         assert!(!bottom.is_null());
-        SetFocus(bottom);
+        assert_eq!(GetFocus(), bottom);
         for c in "Доброе утро".encode_utf16() {
             SendMessageW(bottom, WM_CHAR, c as usize, 0);
         }
@@ -248,11 +252,56 @@ fn overlay() {
         app.chord();
         TEST_COPY.with(|v| assert_eq!(*v.borrow(), "Доброе утро"));
         assert!(!view::showing());
-        app.copy_only = true;
-        app.show("Reading text…");
-        app.event(Event::Read(Ok("Local copy".into())));
-        TEST_COPY.with(|v| assert_eq!(*v.borrow(), "Local copy"));
-        assert!(!app.editor.busy);
+        for (input, text, source, target) in [(1, "Good morning", 0, 1), (0, "Доброе утро", 1, 0)]
+        {
+            app.event(Event::Selection(String::new()));
+            let field = view::field(h, input);
+            SetFocus(field);
+            for c in text.encode_utf16() {
+                SendMessageW(field, WM_CHAR, c as usize, 0);
+            }
+            while PeekMessageW(&mut edit, h, EDITED, EDITED, PM_REMOVE) != 0 {
+                app.changed(edit.wParam, false);
+            }
+            assert_eq!(app.editor.input, input);
+            app.translate();
+            let (id, event) = app
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .unwrap();
+            assert_eq!(id, app.request);
+            app.event(event);
+            assert_eq!(app.editor.detected, Some(source));
+            assert_eq!(app.editor.resolved, Some(target));
+            assert!(!view::value(h, 1 - input).is_empty());
+            app.hide();
+        }
+        for i in 0..12 {
+            app.command(2);
+            app.hide(); // capture completed, OCR returns asynchronously
+            let text = format!("Copy {i} • проверка");
+            if i == 5 {
+                let (held, ready) = mpsc::channel();
+                let (release, done) = mpsc::channel();
+                let other = std::thread::spawn(move || {
+                    assert_ne!(OpenClipboard(null_mut()), 0);
+                    held.send(()).unwrap();
+                    let _ = done.recv_timeout(std::time::Duration::from_secs(1));
+                    CloseClipboard();
+                });
+                ready.recv().unwrap();
+                app.event(Event::Read(Ok(text.clone())));
+                assert!(app.editor.retry.is_some());
+                release.send(()).unwrap();
+                other.join().unwrap();
+                app.retry_copy();
+            } else {
+                app.event(Event::Read(Ok(text.clone())));
+            }
+            assert!(app.editor.copied.is_some());
+            assert!(!app.editor.busy);
+            TEST_COPY.with(|v| assert_eq!(*v.borrow(), text));
+        }
         app.hide();
         tray::notify(h, app.icon, NIM_DELETE, "");
         DestroyIcon(app.icon);
@@ -334,18 +383,16 @@ fn packs_all() {
 
 #[test]
 fn directions() {
-    let mut e = Editor::default();
-    let mut s = Settings { from: None, to: 1 };
-    assert_eq!(e.pair(s), (None, 1));
-    e.input = 1;
-    assert_eq!(e.pair(s), (Some(1), 0));
-    e.detected = Some(4);
-    assert_eq!(e.pair(s), (Some(1), 4));
-    s.from = Some(2);
-    assert_eq!(e.pair(s), (Some(1), 2));
-    s.to = 6;
-    e.input = 0;
-    assert_eq!(e.pair(s), (Some(2), 6));
+    let mut s = Settings::parse("auto ru");
+    assert_eq!((s.to, s.second), (1, 0));
+    s.choose(200);
+    assert_eq!((s.to, s.second), (0, 1));
+    s.choose(302);
+    assert_eq!((s.to, s.second), (0, 2));
+    s.choose(202);
+    assert_eq!((s.to, s.second), (2, 0));
+    let other = Settings::parse("auto de fr");
+    assert_eq!((other.to, other.second), (7, 6));
 }
 
 #[test]
@@ -368,4 +415,51 @@ fn curve_on_image() {
         radius: 3.,
     };
     assert_eq!(ocr::recognize(crop, Some(0)).unwrap(), "Hello world");
+}
+
+#[test]
+#[ignore = "uses MyMemory for language direction checks"]
+fn language_pair() {
+    for (input, primary, second, expected) in [
+        ("Доброе утро", 1, 0, 0),
+        ("Good morning", 1, 0, 1),
+        ("Доброе утро", 1, 7, 7),
+        ("Good morning", 0, 1, 1),
+        ("Bonjour tout le monde", 1, 0, 1),
+        ("Buenos días", 8, 0, 0),
+    ] {
+        let (out, to) = translate::route(input, None, None, primary, second).unwrap();
+        println!("{input} -> {} {}", LANG[to].0, out.text);
+        assert_eq!(to, expected);
+        assert_ne!(out.text, input);
+    }
+    let (out, to) = translate::route("Good morning", None, Some(7), 1, 0).unwrap();
+    assert_eq!(to, 7);
+    assert!(!out.text.is_empty());
+}
+
+#[test]
+#[ignore = "requires English Windows OCR"]
+fn dark_stroke() {
+    let _ap = ocr::Apartment::open().unwrap();
+    let mut crop = unsafe { sample("We can sweep across words, then stop", false) };
+    for pixel in crop.pixels.chunks_exact_mut(4) {
+        let intensity = 227 - (pixel[0] as u32 * 203 / 255) as u8;
+        pixel[..3].fill(intensity);
+    }
+    crop.stroke = stroke::Stroke {
+        path: vec![
+            (195., 72.),
+            (342., 71.),
+            (363., 25.),
+            (407., 18.),
+            (502., 70.),
+            (570., 70.),
+            (442., 64.),
+            (382., 71.),
+        ],
+        radius: 4.,
+    };
+    let result = ocr::recognize(crop, Some(0)).unwrap();
+    assert_eq!(result, "can sweep across words,");
 }

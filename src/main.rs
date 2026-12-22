@@ -36,6 +36,7 @@ const QUIT: u32 = WM_APP + 5;
 const EDITED: u32 = WM_APP + 6;
 const TYPING: usize = 2;
 const CHORD: usize = 3;
+const COPY_RETRY: usize = 4;
 const UNICODE: u32 = 13;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -71,17 +72,11 @@ unsafe fn clipboard() -> Option<String> {
 }
 #[cfg(test)]
 thread_local! {static TEST_COPY:std::cell::RefCell<String>=std::cell::RefCell::new(String::new());}
-#[cfg(test)]
-unsafe fn copy(_: HWND, s: &str) -> bool {
-    TEST_COPY.with(|v| *v.borrow_mut() = s.to_owned());
-    true
-}
-#[cfg(not(test))]
 unsafe fn copy(hwnd: HWND, s: &str) -> bool {
     if s.is_empty() {
         return false;
     }
-    let w = wide(s);
+    let w = wide(&s.replace("\r\n", "\n").replace('\n', "\r\n"));
     let data = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
     if data.is_null() {
         return false;
@@ -93,17 +88,36 @@ unsafe fn copy(hwnd: HWND, s: &str) -> bool {
     }
     p.copy_from_nonoverlapping(w.as_ptr(), w.len());
     GlobalUnlock(data);
-    let ok = if OpenClipboard(hwnd) != 0 {
-        let ok = EmptyClipboard() != 0 && !SetClipboardData(UNICODE, data).is_null();
-        CloseClipboard();
-        ok
-    } else {
-        false
-    };
-    if !ok {
+    if OpenClipboard(hwnd) == 0 {
+        GlobalFree(data);
+        return false;
+    }
+    let sent = publish(data);
+    CloseClipboard();
+    if !sent {
         GlobalFree(data);
     }
-    ok
+    sent
+}
+#[cfg(not(test))]
+unsafe fn publish(data: HGLOBAL) -> bool {
+    // Ownership passes to Windows only on successful publication.
+    EmptyClipboard() != 0 && !SetClipboardData(UNICODE, data).is_null()
+}
+#[cfg(test)]
+unsafe fn publish(data: HGLOBAL) -> bool {
+    // Exercise the real allocation, UTF-16 payload and clipboard lock.
+    // Never replace the interactive clipboard during tests.
+    let ptr = GlobalLock(data) as *const u16;
+    if ptr.is_null() {
+        return false;
+    }
+    let units = std::slice::from_raw_parts(ptr, GlobalSize(data) / 2);
+    let end = units.iter().position(|c| *c == 0).unwrap();
+    TEST_COPY.with(|v| *v.borrow_mut() = String::from_utf16_lossy(&units[..end]));
+    GlobalUnlock(data);
+    GlobalFree(data);
+    true
 }
 unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
@@ -162,32 +176,23 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
 enum Event {
     Selection(String),
     Read(Result<String, &'static str>),
-    Translated(Result<Translation, &'static str>),
+    Translated(Result<(Translation, usize), &'static str>),
 }
 #[derive(Default)]
 struct Editor {
     font: HFONT,
     input: usize,
     detected: Option<usize>,
+    source: Option<usize>,
+    target: Option<usize>,
+    resolved: Option<usize>,
+    has_input: bool,
     first: Option<Instant>,
     copy_when_ready: bool,
     busy: bool,
+    retry: Option<(String, Instant, bool)>,
+    copied: Option<Instant>,
 }
-impl Editor {
-    fn foreign(&self, s: Settings) -> usize {
-        s.from
-            .or(self.detected.filter(|i| *i != s.to))
-            .unwrap_or(if s.to == 0 { 1 } else { 0 })
-    }
-    fn pair(&self, s: Settings) -> (Option<usize>, usize) {
-        if self.input == 1 {
-            (Some(s.to), self.foreign(s))
-        } else {
-            (s.from, s.to)
-        }
-    }
-}
-
 struct App {
     h: HWND,
     icon: HICON,
@@ -213,6 +218,7 @@ impl App {
         self.editor = Editor::default();
         ReleaseCapture();
         KillTimer(self.h, 1);
+        KillTimer(self.h, COPY_RETRY);
         ShowWindow(self.h, SW_HIDE);
         if self.selecting {
             // Release the large surface when the user cancels a selection.
@@ -282,24 +288,42 @@ impl App {
         let arc = (28. * scale) as i32;
         SetWindowRgn(self.h, CreateRoundRectRgn(0, 0, w + 1, h + 1, arc, arc), 0);
         self.editor.font = view::editors(self.h, scale, self.copy_only);
-        SetWindowPos(self.h, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
-        SetForegroundWindow(self.h);
-        SetFocus(self.h);
+        let flags = if self.copy_only {
+            SWP_SHOWWINDOW | SWP_NOACTIVATE
+        } else {
+            SWP_SHOWWINDOW
+        };
+        SetWindowPos(self.h, HWND_TOPMOST, x, y, w, h, flags);
+        if !self.copy_only {
+            SetForegroundWindow(self.h);
+            SetFocus(self.h);
+        }
         redraw(self.h);
     }
     fn labels(&self) {
-        let top = if self.copy_only {
-            "Local OCR".into()
-        } else if let Some(i) = self.settings.from {
-            format!("{}   ▾", LANG[i].1)
-        } else if self.editor.input == 1 {
-            format!("{}   ▾", LANG[self.editor.foreign(self.settings)].1)
-        } else if let Some(i) = self.editor.detected {
-            format!("Auto · {}   ▾", LANG[i].1)
-        } else {
-            "Detect automatically   ▾".into()
-        };
-        view::update(|c| c.labels = [top, format!("{}   ▾", LANG[self.settings.to].1)]);
+        let e = &self.editor;
+        let name = |id: usize| format!("{}   ▾", LANG[id].1);
+        let mut labels = [name(self.settings.second), name(self.settings.to)];
+        if self.copy_only {
+            labels[0] = "Local OCR".into();
+        } else if e.has_input {
+            labels[e.input] = if let Some(id) = e.source {
+                name(id)
+            } else if let Some(id) = e.detected {
+                format!("Auto · {}", name(id))
+            } else {
+                "Detect automatically   ▾".into()
+            };
+            labels[1 - e.input] = e
+                .resolved
+                .or(e.target)
+                .map(name)
+                .unwrap_or("Automatic target   ▾".into());
+        }
+        view::update(|c| {
+            c.labels = labels;
+            c.input = e.has_input.then_some(e.input)
+        });
     }
     unsafe fn status(&self, s: &str) {
         view::update(|c| {
@@ -351,7 +375,11 @@ impl App {
         let path = std::mem::take(&mut self.path);
         self.hide();
         let crop = ocr::capture(&path);
-        self.show("Reading text…");
+        // Alt+C finishes independently of focus. Showing an active window
+        // here could cancel this request on a queued WM_ACTIVATE/BLUR.
+        if !self.copy_only {
+            self.show("Reading text…");
+        }
         match crop {
             Ok(crop) => self.work(move |s| {
                 let _ap = ocr::Apartment::open();
@@ -361,8 +389,9 @@ impl App {
         }
     }
     unsafe fn blank(&mut self) {
+        self.editor.input = 1;
         self.show("Type on either side   ·   Enter to translate now");
-        SetFocus(view::field(self.h, 0));
+        SetFocus(view::field(self.h, 1));
     }
     unsafe fn translate(&mut self) {
         KillTimer(self.h, TYPING);
@@ -377,22 +406,38 @@ impl App {
         }
         self.request += 1;
         self.editor.busy = true;
-        let (from, to) = self.editor.pair(self.settings);
+        self.editor.has_input = true;
+        let (from, target) = (self.editor.source, self.editor.target);
+        self.labels();
         self.status("Translating…");
-        self.work(move |_| Event::Translated(translate::translate(&text, from, to)));
+        self.work(move |settings| {
+            Event::Translated(translate::route(
+                &text,
+                from,
+                target,
+                settings.to,
+                settings.second,
+            ))
+        });
     }
     unsafe fn changed(&mut self, i: usize, immediate: bool) {
         self.request += 1;
         self.start = Instant::now();
+        if self.editor.input != i || !immediate && !self.editor.has_input {
+            self.editor.source = None;
+            self.editor.target = None;
+        }
+        KillTimer(self.h, COPY_RETRY);
+        self.editor.retry = None;
         self.editor.input = i;
+        self.editor.has_input = !view::value(self.h, i).trim().is_empty();
+        self.editor.resolved = None;
         self.editor.busy = false;
         self.editor.copy_when_ready = false;
         KillTimer(self.h, TYPING);
         KillTimer(self.h, CHORD);
         self.editor.first = None;
-        if i == 0 {
-            self.editor.detected = None;
-        }
+        self.editor.detected = None;
         view::set(self.h, 1 - i, "");
         view::update(|c| c.ready = false);
         self.labels();
@@ -406,34 +451,29 @@ impl App {
         }
     }
     unsafe fn event(&mut self, ev: Event) {
+        let from_selection = matches!(&ev, Event::Selection(_));
         match ev {
             Event::Selection(text) if text.is_empty() => self.blank(),
             Event::Selection(text) | Event::Read(Ok(text)) if !text.is_empty() => {
-                if !view::showing() {
-                    self.show("")
-                }
-                view::set(self.h, 0, &text);
                 if self.copy_only {
-                    if copy(self.h, &text) {
-                        self.status("Copied to clipboard");
-                        SetTimer(self.h, 1, 950, None);
-                    } else {
-                        self.error("Clipboard is busy. Try Copy original.")
-                    }
+                    self.deliver(text, Instant::now(), false);
                 } else {
+                    if !view::showing() {
+                        self.show("")
+                    }
+                    view::set(self.h, 0, &text);
+                    if from_selection {
+                        SetFocus(view::field(self.h, 1));
+                    }
                     self.translate();
                 }
             }
             Event::Read(Ok(_)) | Event::Selection(_) => self.error("No text found."),
             Event::Read(Err(e)) | Event::Translated(Err(e)) => self.error(e),
-            Event::Translated(Ok(t)) => {
+            Event::Translated(Ok((t, to))) => {
                 self.editor.busy = false;
-                if self.editor.input == 0 {
-                    let code = t.from.split('-').next().unwrap_or("");
-                    self.editor.detected = LANG
-                        .iter()
-                        .position(|l| l.0.split('-').next() == Some(code));
-                }
+                self.editor.detected = translate::language(&t.from);
+                self.editor.resolved = Some(to);
                 self.labels();
                 view::set(self.h, 1 - self.editor.input, &t.text);
                 view::update(|c| c.ready = true);
@@ -479,12 +519,8 @@ impl App {
             5 => translate::clear(),
             6 => tray::help(self.h),
             7 => PostQuitMessage(0),
-            99..=109 | 200..=209 => {
-                if id >= 200 {
-                    self.settings.to = id - 200
-                } else {
-                    self.settings.from = id.checked_sub(100)
-                }
+            99..=109 | 200..=209 | 300..=309 => {
+                self.settings.choose(id);
                 if self.settings.save().is_err() {
                     tray::notify(
                         self.h,
@@ -495,6 +531,36 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+    unsafe fn deliver(&mut self, text: String, start: Instant, close: bool) {
+        KillTimer(self.h, COPY_RETRY);
+        self.editor.retry = None;
+        let ok = copy(self.h, &text);
+        if !ok && start.elapsed().as_millis() < 700 && SetTimer(self.h, COPY_RETRY, 24, None) != 0 {
+            self.editor.retry = Some((text, start, close));
+            return;
+        }
+        if ok && close {
+            self.hide();
+            return;
+        }
+        if !view::showing() {
+            self.show("");
+            view::set(self.h, 0, &text);
+        }
+        if !ok {
+            self.error("Clipboard busy. Text kept here. Try again.");
+            return;
+        }
+        self.status("Copied to clipboard");
+        self.editor.copied = Some(Instant::now());
+        SetTimer(self.h, 1, 950, None);
+    }
+    unsafe fn retry_copy(&mut self) {
+        KillTimer(self.h, COPY_RETRY);
+        if let Some((text, start, close)) = self.editor.retry.take() {
+            self.deliver(text, start, close);
         }
     }
     unsafe fn copy_result(&mut self, translated: bool) {
@@ -510,11 +576,7 @@ impl App {
         };
         let s = view::value(self.h, i);
         if !s.trim().is_empty() {
-            if copy(self.h, &s) {
-                self.hide()
-            } else {
-                self.error("Clipboard is busy. Try again.")
-            }
+            self.deliver(s, Instant::now(), true);
         } else if translated && !view::value(self.h, 1 - i).trim().is_empty() {
             self.editor.copy_when_ready = true;
             if !self.editor.busy {
@@ -546,26 +608,39 @@ impl App {
             return;
         }
         if !self.copy_only && ((39..72).contains(&y) || (147..180).contains(&y)) {
-            let top = y < 100;
-            let m = CreatePopupMenu();
-            let selected = if top {
-                self.settings.from
+            let index = usize::from(y >= 100);
+            let source = index == self.editor.input;
+            let has = self.editor.has_input;
+            let selected = if !has {
+                Some(if index == 0 {
+                    self.settings.second
+                } else {
+                    self.settings.to
+                })
+            } else if source {
+                self.editor.source
             } else {
-                Some(self.settings.to)
+                self.editor.target
             };
-            if top {
+            let m = CreatePopupMenu();
+            if has {
+                let label = if source {
+                    "Detect automatically"
+                } else {
+                    "Use my language pair"
+                };
                 AppendMenuW(
                     m,
                     if selected.is_none() { MF_CHECKED } else { 0 },
                     99,
-                    wide("Detect automatically").as_ptr(),
+                    wide(label).as_ptr(),
                 );
             }
             for (i, (_, name)) in LANG.iter().enumerate() {
                 AppendMenuW(
                     m,
                     if selected == Some(i) { MF_CHECKED } else { 0 },
-                    if top { 100 + i } else { 200 + i },
+                    100 + i,
                     wide(name).as_ptr(),
                 );
             }
@@ -574,8 +649,19 @@ impl App {
                 as usize;
             DestroyMenu(m);
             if id != 0 {
-                self.command(id);
-                self.changed(self.editor.input, true);
+                if !has {
+                    self.command(if index == 0 { id + 200 } else { id + 100 });
+                    self.labels();
+                    redraw(self.h);
+                    SetFocus(view::field(self.h, self.editor.input));
+                } else {
+                    if source {
+                        self.editor.source = id.checked_sub(100)
+                    } else {
+                        self.editor.target = id.checked_sub(100)
+                    }
+                    self.changed(self.editor.input, true);
+                }
             }
         } else if (284..324).contains(&y) && (16..404).contains(&x) {
             if x >= 205 && self.copy_only {
@@ -624,7 +710,17 @@ impl App {
                 {
                     self.changed(msg.wParam, false)
                 }
-                WM_TIMER if msg.wParam == 1 && self.copy_only && view::showing() => self.hide(),
+                WM_TIMER if msg.wParam == COPY_RETRY => self.retry_copy(),
+                WM_TIMER
+                    if msg.wParam == 1
+                        && self.copy_only
+                        && self
+                            .editor
+                            .copied
+                            .is_some_and(|t| t.elapsed().as_millis() >= 900) =>
+                {
+                    self.hide()
+                }
                 WM_TIMER if msg.wParam == TYPING => self.translate(),
                 WM_TIMER if msg.wParam == CHORD && self.editor.first.is_some() => {
                     self.copy_result(true)
@@ -676,7 +772,10 @@ impl App {
                     self.capture();
                 }
                 WM_LBUTTONUP if msg.hwnd == self.h && view::showing() => self.action(msg.lParam),
-                BLUR if GetForegroundWindow() != self.h && IsWindowVisible(self.h) != 0 => {
+                BLUR if (!self.copy_only || self.selecting)
+                    && GetForegroundWindow() != self.h
+                    && IsWindowVisible(self.h) != 0 =>
+                {
                     self.hide()
                 }
                 MENU => {

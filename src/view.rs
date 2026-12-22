@@ -12,6 +12,7 @@ const SOFT: u32 = 0xdbc2ac;
 #[derive(Default)]
 pub struct Card {
     pub labels: [String; 2],
+    pub input: Option<usize>,
     pub status: String,
     pub local: bool,
     pub ready: bool,
@@ -245,10 +246,16 @@ impl Canvas {
             self.label(
                 if c.local {
                     "Original"
+                } else if let Some(input) = c.input {
+                    if i as usize == input {
+                        "Original"
+                    } else {
+                        "Translation"
+                    }
                 } else if i == 0 {
-                    "Foreign"
+                    "Second"
                 } else {
-                    "My language"
+                    "Primary"
                 },
                 self.rect(285, y + 4, 106, 26),
                 12,

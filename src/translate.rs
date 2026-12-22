@@ -67,6 +67,61 @@ fn encode(input: &str) -> String {
     }
     s
 }
+const SAME: &str = "Choose two different languages.";
+
+pub fn language(tag: &str) -> Option<usize> {
+    LANG.iter()
+        .position(|(id, _)| id.split('-').next() == tag.split('-').next())
+}
+
+// Both fields share this routing policy. The field being edited never forces
+// a source language. A script hint only changes which target we try first.
+pub fn route(
+    text: &str,
+    source: Option<usize>,
+    target: Option<usize>,
+    primary: usize,
+    second: usize,
+) -> Result<(Translation, usize), &'static str> {
+    let guess = source.or_else(|| language(hint(text))).or_else(|| {
+        let cyr = text.chars().any(|c| matches!(c, 'А'..='я' | 'ё' | 'Ё'));
+        if cyr {
+            Some(1)
+        } else if text.chars().any(|c| matches!(c, '\u{4e00}'..='\u{9fff}')) {
+            Some(5)
+        } else if text.is_ascii() && text.chars().any(|c| c.is_ascii_alphabetic()) {
+            Some(0)
+        } else {
+            None
+        }
+    });
+    let choose = |detected: Option<usize>| {
+        let preferred = target.unwrap_or(primary);
+        if detected == Some(preferred) {
+            if preferred == primary {
+                second
+            } else {
+                primary
+            }
+        } else {
+            preferred
+        }
+    };
+    let first = choose(guess);
+    let result = translate(text, source, first);
+    // MyMemory returns a special 403 when automatic detection matches the
+    // requested destination. It is safe to retry the other direction once.
+    let detected = match &result {
+        Err(e) if *e == SAME => Some(first),
+        Ok(t) => language(&t.from).or(guess),
+        Err(e) => return Err(*e),
+    };
+    let actual = choose(detected);
+    if actual == first {
+        return result.map(|t| (t, first));
+    }
+    translate(text, detected, actual).map(|t| (t, actual))
+}
 pub fn translate(text: &str, source: Option<usize>, target: usize) -> Answer {
     if text.len() > 500 {
         return Err("Select a shorter passage (up to 500 UTF-8 bytes).");
@@ -108,6 +163,12 @@ pub fn translate(text: &str, source: Option<usize>, target: usize) -> Answer {
 fn parse(bytes: &[u8], from: &str) -> Answer {
     let j: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| "Invalid translation response. Try again.")?;
+    if j["responseDetails"]
+        .as_str()
+        .is_some_and(|m| m.to_ascii_uppercase().contains("TWO DISTINCT LANGUAGES"))
+    {
+        return Err(SAME);
+    }
     if j["quotaFinished"] == true || j["responseStatus"] == 429 || j["responseStatus"] == "429" {
         return Err("MyMemory daily limit reached. Copy still works.");
     }
@@ -149,7 +210,7 @@ impl Drop for Handle {
 }
 unsafe fn get(path: &str) -> Result<Vec<u8>, &'static str> {
     let session = Handle::new(WinHttpOpen(
-        wide("SnapLingua/0.2").as_ptr(),
+        wide("SnapLingua/0.3").as_ptr(),
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         null(),
         null(),
@@ -231,6 +292,7 @@ mod tests {
         assert_eq!(t.text, "hello");
         assert!(parse(br#"{"responseStatus":"429"}"#, "en").is_err());
         assert!(parse(b"invalid", "en").is_err());
+        assert_eq!(parse(br#"{"responseStatus":403,"responseDetails":"PLEASE SELECT TWO DISTINCT LANGUAGES"}"#,"autodetect").unwrap_err(),SAME);
     }
     #[test]
     #[ignore = "uses MyMemory"]

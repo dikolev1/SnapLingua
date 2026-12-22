@@ -143,7 +143,7 @@ pub unsafe fn capture(path: &[POINT]) -> Result<Crop, &'static str> {
     if cw < 2 || ch < 2 {
         return Err("Sweep through the text.");
     }
-    let scale = (if ch < 120 { 2.0_f32 } else { 1.0 })
+    let scale = (if ch < 130 { 3.0_f32 } else { 1.0 })
         .min(2400.0 / cw.max(ch) as f32)
         .min((850000.0 / (cw as f32 * ch as f32)).sqrt());
     let w = ((cw as f32 * scale) as i32).max(1);
@@ -155,6 +155,8 @@ pub unsafe fn capture(path: &[POINT]) -> Result<Crop, &'static str> {
     info.bmiHeader.biPlanes = 1;
     info.bmiHeader.biBitCount = 32;
     let mut bits = null_mut();
+    // Wait for the compositor to remove the sweep before reading its pixels.
+    windows_sys::Win32::Graphics::Dwm::DwmFlush();
     let screen = GetDC(null_mut());
     let dc = CreateCompatibleDC(screen);
     let bmp = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
@@ -205,11 +207,10 @@ fn bitmap(crop: &Crop) -> WinResult<SoftwareBitmap> {
 fn read(engine: &OcrEngine, image: &SoftwareBitmap, stroke: &Stroke) -> WinResult<String> {
     let result = engine.RecognizeAsync(image)?.get()?;
     let mut words = Vec::new();
-    for (line, item) in result.Lines()?.into_iter().enumerate() {
+    for item in result.Lines()? {
         for w in item.Words()? {
             let r = w.BoundingRect()?;
             words.push(Word {
-                line,
                 text: w.Text()?.to_string_lossy(),
                 bounds: [r.X, r.Y, r.X + r.Width, r.Y + r.Height],
                 confidence: 0.,
@@ -277,7 +278,42 @@ fn engines() -> Vec<(String, Language)> {
     }
     langs
 }
-pub fn recognize(crop: Crop, source: Option<usize>) -> Result<String, &'static str> {
+// Light text on a dark screen is easy to merge at UI font sizes. Normalize
+// it to dark ink on a light background, retaining anti-aliased edges.
+fn normalize(crop: &mut Crop) {
+    let mut histogram = [0usize; 256];
+    for p in crop.pixels.chunks_exact(4) {
+        histogram[p[2] as usize] += 1;
+    }
+    let total = crop.pixels.len() / 4;
+    if histogram[..85].iter().sum::<usize>() * 2 <= total {
+        return;
+    }
+    let mut count = 0;
+    let high = (0..256)
+        .rev()
+        .find(|i| {
+            count += histogram[*i];
+            count > total / 250
+        })
+        .unwrap_or(0);
+    if high < 110 {
+        return;
+    }
+    let midpoint = (high as i32 * 2 / 3).clamp(80, 140);
+    for px in crop.pixels.chunks_exact_mut(4) {
+        let [b, g, r] = [px[0] as i32, px[1] as i32, px[2] as i32];
+        let intensity = if g > r + 18 && b > r + 8 {
+            r
+        } else {
+            (r + 2 * g + b) / 4
+        };
+        let value = (128 + (midpoint - intensity) * 4).clamp(0, 255) as u8;
+        px[..3].fill(value);
+    }
+}
+pub fn recognize(mut crop: Crop, source: Option<usize>) -> Result<String, &'static str> {
+    normalize(&mut crop);
     let image = bitmap(&crop).map_err(|_| "Could not prepare this selection.")?;
 
     let langs = engines();
@@ -319,6 +355,24 @@ pub fn recognize(crop: Crop, source: Option<usize>) -> Result<String, &'static s
         }
     }
     let _ = image.Close();
+    // Recheck small Latin glyphs with the English model. In particular,
+    // compare m with rn without performing a blanket text substitution.
+    if (source.is_none() || source == Some(0))
+        && best.is_ascii()
+        && (best.contains("rn") || best.split_whitespace().count() >= 3)
+    {
+        if let Some((alt, conf)) = crate::packs::read(&crop, 0) {
+            let similar =
+                alt.to_lowercase().replace("rn", "m") == best.to_lowercase().replace("rn", "m");
+            if conf >= 89. && similar && alt != best && best.contains("rn") && alt.contains('m') {
+                best = alt;
+            } else if conf >= 92.
+                && alt.split_whitespace().count() > best.split_whitespace().count()
+            {
+                best = alt;
+            }
+        }
+    }
     if source.is_none() {
         best = crate::packs::supplement(&crop, best, missing);
     }

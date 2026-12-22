@@ -8,7 +8,6 @@ pub struct Stroke {
 }
 
 pub struct Word {
-    pub line: usize,
     pub text: String,
     pub bounds: [f32; 4],
     pub confidence: f32,
@@ -57,29 +56,68 @@ impl Stroke {
             }
             return result;
         }
-        let mut out = String::new();
-        let mut last = None;
-        let (mut conf, mut count) = (0., 0usize);
-        for w in words {
-            if !self.path.is_empty()
-                && !self
-                    .path
-                    .windows(2)
-                    .any(|p| intersects(p[0], p[1], w.bounds, self.radius))
-            {
-                continue;
-            }
-            if let Some(line) = last {
-                if line != w.line {
-                    out.push('\n')
-                } else if !(out.ends_with(ideograph) && w.text.starts_with(ideograph)) {
-                    out.push(' ')
+        // Engines split the same visual baseline into multiple blocks and
+        // sometimes return them in column order. Rebuild rows from geometry.
+        let center = |w: &Word| (w.bounds[1] + w.bounds[3]) * 0.5;
+        let height = |w: &Word| (w.bounds[3] - w.bounds[1]).max(1.);
+        let mut ordered: Vec<_> = words.iter().filter(|w| !w.text.trim().is_empty()).collect();
+        ordered.sort_by(|a, b| center(a).total_cmp(&center(b)));
+        let mut rows: Vec<Vec<&Word>> = Vec::new();
+        for word in ordered {
+            if let Some(row) = rows.last_mut() {
+                let reference = row[row.len() / 2];
+                if (center(word) - center(reference)).abs()
+                    <= 0.55 * height(reference).max(height(word))
+                {
+                    row.push(word);
+                    continue;
                 }
             }
-            last = Some(w.line);
-            out.push_str(&w.text);
-            conf += w.confidence;
-            count += 1;
+            rows.push(vec![word]);
+        }
+        let mut out = String::new();
+        let (mut conf, mut count) = (0., 0usize);
+        for mut row in rows {
+            row.sort_by(|a, b| a.bounds[0].total_cmp(&b.bounds[0]));
+            let touched = |w: &Word, pad: f32| {
+                self.path.is_empty()
+                    || self
+                        .path
+                        .windows(2)
+                        .any(|p| intersects(p[0], p[1], w.bounds, pad))
+            };
+            let hits: Vec<_> = row.iter().map(|w| touched(w, self.radius)).collect();
+            let mut previous: Option<&Word> = None;
+            for (i, w) in row.iter().copied().enumerate() {
+                if !hits[i] {
+                    // A short upward arc can graze an ascender between two direct hits.
+                    // Allow that near miss but never fill an entire bounding rectangle.
+                    if i == 0
+                        || i + 1 == row.len()
+                        || !hits[i - 1]
+                        || !hits[i + 1]
+                        || !touched(w, self.radius + 0.4 * height(w))
+                    {
+                        continue;
+                    }
+                }
+                if let Some(prev) = previous {
+                    if prev.text == w.text
+                        && (prev.bounds[0] - w.bounds[0]).abs() < height(w) * 0.25
+                    {
+                        continue;
+                    }
+                    if !(out.ends_with(ideograph) && w.text.starts_with(ideograph)) {
+                        out.push(' ');
+                    }
+                } else if !out.is_empty() {
+                    out.push('\n')
+                }
+                previous = Some(w);
+                out.push_str(&w.text);
+                conf += w.confidence;
+                count += 1;
+            }
         }
         (out, conf / count.max(1) as f32)
     }
@@ -94,7 +132,6 @@ mod tests {
             .map(|(i, t)| {
                 let (x, y) = ((i % 3) as f32 * 40., (i / 3) as f32 * 30.);
                 Word {
-                    line: i / 3,
                     text: t.to_string(),
                     bounds: [x, y, x + 28., y + 15.],
                     confidence: 95.,
@@ -132,5 +169,30 @@ mod tests {
     fn point_and_miss() {
         assert_eq!(select(&[(55., 8.)]), "two");
         assert_eq!(select(&[(0., 21.), (104., 21.)]), "");
+    }
+
+    #[test]
+    fn visual_order_overrides_engine_blocks() {
+        let mut words = sample();
+        words[1].bounds[1] -= 3.;
+        words[2].bounds[3] += 4.;
+        words.swap(0, 5);
+        words.swap(2, 4);
+        let stroke = Stroke {
+            path: vec![(103., 6.), (65., 5.), (14., 7.)],
+            radius: 2.,
+        };
+        assert_eq!(stroke.select(&words).0, "one two three");
+    }
+    #[test]
+    fn short_arc_near_middle_word() {
+        assert_eq!(
+            select(&[(10., 8.), (34., -4.), (74., -4.), (98., 8.)]),
+            "one two three"
+        );
+        assert_eq!(
+            select(&[(10., 8.), (34., -24.), (74., -24.), (98., 8.)]),
+            "one three"
+        );
     }
 }

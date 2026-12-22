@@ -104,20 +104,15 @@ pub fn read(crop: &Crop, id: usize) -> Option<(String, f32)> {
     }
 }
 fn parse(rows: &str) -> Vec<Word> {
-    let mut line = 0;
     let mut result = Vec::new();
     for row in rows.lines() {
         let f: Vec<_> = row.splitn(12, '\t').collect();
-        if f[0] == "4" {
-            line += 1;
-        }
         if f.len() != 12 || f[0] != "5" || f[11].trim().is_empty() {
             continue;
         }
         let number = |i: usize| f[i].parse::<f32>().unwrap_or(0.);
         let (x, y) = (number(6), number(7));
         result.push(Word {
-            line,
             text: f[11].trim().into(),
             bounds: [x, y, x + number(8), y + number(9)],
             confidence: number(10),

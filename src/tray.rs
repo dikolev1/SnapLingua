@@ -5,6 +5,7 @@ use std::path::PathBuf;
 pub struct Settings {
     pub from: Option<usize>,
     pub to: usize,
+    pub second: usize,
 }
 fn path() -> Option<PathBuf> {
     Some(
@@ -18,14 +19,39 @@ impl Settings {
         let s = path()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .unwrap_or_default();
+        Self::parse(&s)
+    }
+    pub fn parse(s: &str) -> Self {
         let mut vals = s.split_whitespace();
         let mut next = || {
             let tag = vals.next()?;
             LANG.iter().position(|l| l.0 == tag)
         };
-        Self {
-            from: next(),
-            to: next().unwrap_or(1),
+        let from = next();
+        let to = next().unwrap_or(1);
+        let second = next()
+            .filter(|i| *i != to)
+            .unwrap_or(if to == 0 { 1 } else { 0 });
+        Self { from, to, second }
+    }
+    pub fn choose(&mut self, id: usize) {
+        match id {
+            99..=109 => self.from = id.checked_sub(100),
+            200..=209 => {
+                let new = id - 200;
+                if new == self.second {
+                    self.second = self.to;
+                }
+                self.to = new;
+            }
+            300..=309 => {
+                let new = id - 300;
+                if new == self.to {
+                    self.to = self.second;
+                }
+                self.second = new;
+            }
+            _ => {}
         }
     }
     pub fn save(self) -> std::io::Result<()> {
@@ -34,9 +60,10 @@ impl Settings {
         std::fs::write(
             p,
             format!(
-                "{} {}",
+                "{} {} {}",
                 self.from.map(|i| LANG[i].0).unwrap_or("auto"),
-                LANG[self.to].0
+                LANG[self.to].0,
+                LANG[self.second].0
             ),
         )
     }
@@ -97,8 +124,9 @@ pub unsafe fn menu(hwnd: HWND, s: Settings) -> usize {
     item(m, 4, "Translate clipboard", 0);
     item(m, 8, "Type to translate\tAlt+T", 0);
     item(m, 0, "", MF_SEPARATOR);
-    languages(m, "From", 100, s.from);
-    languages(m, "Translate to", 200, Some(s.to));
+    languages(m, "Primary language", 200, Some(s.to));
+    languages(m, "Second language", 300, Some(s.second));
+    languages(m, "Screen OCR", 100, s.from);
     item(m, 5, "Clear translation cache", 0);
     item(m, 0, "", MF_SEPARATOR);
     item(m, 0, "Online translation via MyMemory", MF_GRAYED);
@@ -120,5 +148,5 @@ pub unsafe fn menu(hwnd: HWND, s: Settings) -> usize {
     id
 }
 pub unsafe fn help(hwnd: HWND) {
-    MessageBoxW(hwnd,wide("Alt+Q   Click a word or sweep across words to translate.\nAlt+C   Sweep to copy locally.\nAlt+T   Translate the active selection or open the editor.\n\nType in either field. Enter translates immediately. Click a language label to change it. Auto uses the detected language or defaults to English for reverse translation.\n\nCtrl+C   Copy translation and close.\nCtrl+C+C   Hold Ctrl and tap C twice for the original.\nEsc   Dismiss.\n\nText is sent to MyMemory after a typing pause (500 UTF-8 bytes per request). Avoid confidential text. Images stay local. You can clear the memory cache from the tray.").as_ptr(),wide("SnapLingua  •  Help and privacy").as_ptr(),MB_OK|MB_ICONINFORMATION);
+    MessageBoxW(hwnd,wide("Alt+Q   Click a word or sweep across words to translate.\nAlt+C   Sweep to copy locally.\nAlt+T   Translate the active selection or open the editor.\n\nType in either field. Both detect the language. Your primary language translates into your second language. Other input translates into your primary language. Choose both in the tray. Click a language label to override this card. Enter translates immediately.\n\nCtrl+C   Copy translation and close.\nCtrl+C+C   Hold Ctrl and tap C twice for the original.\nEsc   Dismiss.\n\nText is sent to MyMemory after a typing pause (500 UTF-8 bytes per request). Avoid confidential text. Images stay local. You can clear the memory cache from the tray.").as_ptr(),wide("SnapLingua  •  Help and privacy").as_ptr(),MB_OK|MB_ICONINFORMATION);
 }
