@@ -1,53 +1,68 @@
 # SnapLingua
 
-Click a word or drag a box around text in a picture, PDF, paused video or desktop app. SnapLingua shows the translation in a translucent card near the pointer. Copy either version with one click.
+Sweep across words in a picture, PDF, video or desktop app. SnapLingua translates the words your stroke touches in a translucent card near the pointer. A single click picks one word.
 
-**[Download the Windows x64 build](https://github.com/dikolev1/SnapLingua/releases/latest)** · [Source](https://github.com/dikolev1/SnapLingua)
+**[Download for Windows x64](https://github.com/dikolev1/SnapLingua/releases/latest)**
 
-## Getting started
+## Quick start
 
-Extract the ZIP and run `SnapLingua.exe`. Look for two arrows on a mint tile in the notification area, including under the hidden icons arrow. Click the tray icon to choose **Translate to**. The initial settings are automatic source detection and Russian output.
+Extract the entire ZIP. Keep the `ocr` folder next to `SnapLingua.exe`. Exit an older copy from its tray menu before starting the new one. Look for two arrows on a mint tile in the notification area, including under the hidden icons arrow.
 
 | Shortcut | Action |
 | --- | --- |
-| Alt + Q | Click a word or drag a rectangle to translate |
-| Alt + C | Click or drag to copy recognized text locally |
-| Alt + T | Translate text already selected in an app that exposes its selection to Windows |
-| Ctrl + C | Copy the translation while the result card is focused |
-| Ctrl + Shift + C | Copy the original from the card |
-| Esc | Cancel a selection or dismiss a result |
+| Alt + Q | Click one word or hold the left mouse button and draw through several words to translate |
+| Alt + C | Use the same gesture to copy the original locally |
+| Alt + T | Translate the active selection, or open an empty two-way editor |
+| Ctrl + C | Copy the translation and close the card |
+| Ctrl + C + C | Hold Ctrl and tap C twice within 320 ms to copy the original and close |
+| Tab | Move between the two text fields |
+| Enter | Translate immediately |
+| Shift + Enter | Insert a line break |
+| Esc | Cancel a stroke or dismiss the card |
 
-Click the language pair on the card to translate the same text into another language. Scroll with the mouse wheel to read a longer translation. Use **From** in the tray menu to correct a language guess. To quit, choose **Exit SnapLingua**.
+### Selecting words
 
-## Languages and recognition
+Cross the middle of each word you want. Bend the line to skip other words or move to another row. The app intersects the stroke with OCR word boxes and returns matches once, in the recognizer's reading order. Circling a word without touching it leaves it out.
 
-The source and target menus include English, Russian, Kazakh, Ukrainian, Japanese, Simplified Chinese, French, German, Spanish and Korean. Automatic detection combines script hints and MyMemory's detection. Short words can be ambiguous.
+### Translating in either direction
 
-- **Selected text** works without OCR. If Alt + T cannot read your selection, copy it and choose **Translate clipboard** from the tray.
-- **Pictures** rely on local Windows OCR language packs. Check the language options in Windows Settings for OCR support. Available packs depend on Windows. When a matching pack is missing, an English or Russian recognizer may approximate related scripts and miss accented or script-specific letters. Use selectable text or the clipboard for the most reliable results in those languages.
-- **Capture limits** include protected video, secure desktops and some full-screen apps. Use a tight crop for small text. Click mode chooses the nearest recognized word.
+The top field is the foreign language. The bottom field is your language, initially Russian. Click either language label to change it. The tray has the same settings. The app remembers your choices.
+
+Type in the top field for automatic detection. Type in the bottom field to translate back into the chosen or most recently detected foreign language on that card. With no other language selected, reverse translation defaults to English, or Russian if English is your language.
+
+The last field you edit is the original. Translation starts after a 450 ms pause or when you press Enter. With the card focused, releasing Ctrl after one C or waiting 320 ms completes the single shortcut. If the translation is still loading, the card waits for it before copying. The two buttons perform the same actions.
+
+## Languages and limitations
+
+The Windows package includes local OCR models for English, Russian, Kazakh, Ukrainian, Japanese, Simplified Chinese, French, German, Spanish and Korean. Windows OCR runs first where available. SnapLingua checks additional local models for missing scripts and accents. Automatic recognition and language detection can get short words wrong. Choose **From** in the tray before another sweep to specify an OCR language.
+
+Alt + T reads text from the focused Windows control or accessibility API. Apps that hide selections open the empty editor instead. You can paste there or use **Translate clipboard** in the tray. Protected video, secure desktops and some exclusive full-screen apps may prevent screen capture.
 
 ## Privacy and performance
 
-Screen crops stay on the computer. Copy mode works offline. Translation sends the extracted text and language pair to [MyMemory](https://mymemory.translated.net/doc/spec.php) over HTTPS. Avoid translating confidential material. The provider limits each request to 500 UTF-8 bytes and applies [daily usage limits](https://mymemory.translated.net/doc/usagelimits.php).
+Images stay on the computer. Alt + C works offline. Translation sends selected or typed text and the language pair to [MyMemory](https://mymemory.translated.net/doc/spec.php) over HTTPS. Avoid confidential material. The service limits each request to 500 UTF-8 bytes and applies [daily usage limits](https://mymemory.translated.net/doc/usagelimits.php).
 
-The app keeps up to 96 results in memory. Entries can be reused for 15 minutes, with expired entries removed on subsequent lookups. Choose **Clear translation cache** in the tray or exit to clear them. Only language preferences are saved by the app, in `%LOCALAPPDATA%\SnapLingua\languages.txt`.
+The app keeps up to 96 translations in memory. Results can be reused for 15 minutes. Expired entries are removed on subsequent lookups. Choose **Clear translation cache** in the tray or exit to clear them. Only language preferences are saved by the app, in `%LOCALAPPDATA%\SnapLingua\languages.txt`.
 
-The app waits for Windows messages when idle. Recognition and translation run on background threads. The overlay appears before the network response arrives. The first translation can take a second or longer. The cache speeds up repeats. Working set depends on screen resolution, installed recognizers and selection size.
+Recognition and translation run on background threads. Network requests can take a second or longer. Large screens, long selections and complex OCR models, particularly Chinese and Japanese, can push peak memory above 50 MB. The app unloads extra OCR models after use.
 
-## Building and testing
+## Build and test
 
-Use a current stable Rust toolchain on Windows x64. The binaries in the first release were built with the GNU target. Windows 11 x64 was used for testing.
+Use stable Rust on Windows x64. The release was built with the GNU target and tested on Windows 11.
 
 ```powershell
 cargo build --release --locked
+./get-ocr.ps1
 cargo test --release --locked
 ```
 
-The executable is written to `target\release\snaplingua.exe`. To run the optional integration checks, use a desktop session with English and Russian Windows OCR. These tests show a temporary overlay and send fixed example phrases to MyMemory. The OCR fixtures are drawn in memory.
+The app is written to `target\release\snaplingua.exe`. The script verifies the hashes in `ocr-files.json` and installs the OCR files next to the executable. Without these files, recognition depends on installed Windows OCR packs. The native OCR libraries may require the x64 Microsoft Visual C++ runtime.
+
+For the optional integration tests, use an interactive Windows desktop with English and Russian Windows OCR and fonts for the included scripts. These tests display a temporary overlay and send fixed test phrases to MyMemory. They use generated image fixtures and a test clipboard.
 
 ```powershell
+$env:SNAP_TEST_OCR = (Resolve-Path target/release/ocr).Path
 cargo test --release --locked -- --include-ignored --test-threads=1 --nocapture
 ```
 
-See [third-party notices](THIRD-PARTY.txt) for dependency licenses.
+See [third-party notices](THIRD-PARTY.txt). The Windows package includes [Tesseract and Leptonica native libraries](https://www.nuget.org/packages/Tesseract/5.2.0) and [tessdata_fast models](https://github.com/tesseract-ocr/tessdata_fast). Their notices are included in the OCR folder.

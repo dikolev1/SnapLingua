@@ -47,7 +47,16 @@ unsafe fn sample(s: &str, point: bool) -> ocr::Crop {
         0,
         4,
         0,
-        wide("Segoe UI").as_ptr(),
+        wide(if s.contains("ござ") {
+            "Yu Gothic"
+        } else if s.contains('好') {
+            "Microsoft YaHei"
+        } else if s.contains('안') {
+            "Malgun Gothic"
+        } else {
+            "Segoe UI"
+        })
+        .as_ptr(),
     );
     let old = SelectObject(dc, font);
     PatBlt(dc, 0, 0, w, h, WHITENESS);
@@ -69,7 +78,10 @@ unsafe fn sample(s: &str, point: bool) -> ocr::Crop {
         w,
         h,
         pixels,
-        point: point.then_some((157., 70.)),
+        stroke: stroke::Stroke {
+            path: if point { vec![(157., 70.)] } else { vec![] },
+            radius: 3.,
+        },
     }
 }
 
@@ -129,7 +141,7 @@ fn overlay() {
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             name.as_ptr(),
             name.as_ptr(),
-            WS_POPUP,
+            WS_POPUP | WS_CLIPCHILDREN,
             0,
             0,
             1,
@@ -147,7 +159,8 @@ fn overlay() {
             settings: Settings { from: None, to: 1 },
             selecting: false,
             copy_only: false,
-            anchor: None,
+            path: Vec::new(),
+            editor: Editor::default(),
             position: POINT { x: 100, y: 100 },
             start: Instant::now(),
             request: 0,
@@ -157,7 +170,7 @@ fn overlay() {
         };
         assert!(tray::notify(h, app.icon, NIM_ADD, ""));
         memory();
-        for _ in 0..2 {
+        for turn in 0..2 {
             let crop = sample("Good morning", false);
             let now = Instant::now();
             app.select(false);
@@ -183,9 +196,64 @@ fn overlay() {
                 println!("{stage} elapsed {:?}", app.start.elapsed());
                 memory();
             }
-            assert!(!view::copy_text(true).is_empty());
-            app.hide();
+            let translated = view::value(h, 1);
+            assert!(!translated.is_empty());
+            app.chord();
+            assert!(view::showing());
+            if turn == 0 {
+                app.copy_result(true);
+            } else {
+                app.chord();
+            }
+            assert!(!view::showing());
+            TEST_COPY.with(|v| {
+                assert_eq!(
+                    *v.borrow(),
+                    if turn == 0 {
+                        translated
+                    } else {
+                        "Good morning".into()
+                    }
+                )
+            });
         }
+        app.event(Event::Selection(String::new()));
+        assert!(view::showing());
+        let bottom = view::field(h, 1);
+        assert!(!bottom.is_null());
+        SetFocus(bottom);
+        for c in "Доброе утро".encode_utf16() {
+            SendMessageW(bottom, WM_CHAR, c as usize, 0);
+        }
+        let mut edit: MSG = zeroed();
+        let mut count = 0;
+        while PeekMessageW(&mut edit, h, EDITED, EDITED, PM_REMOVE) != 0 {
+            assert_eq!(edit.wParam, 1);
+            count += 1;
+            app.changed(edit.wParam, false);
+        }
+        assert!(count > 0);
+        assert_eq!(app.editor.input, 1);
+        assert_eq!(view::value(h, 1), "Доброе утро");
+        app.translate();
+        let (id, ev) = app
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .unwrap();
+        assert_eq!(id, app.request);
+        app.event(ev);
+        let en = view::value(h, 0);
+        assert!(en.to_lowercase().contains("morning"), "{en}");
+        app.chord();
+        app.chord();
+        TEST_COPY.with(|v| assert_eq!(*v.borrow(), "Доброе утро"));
+        assert!(!view::showing());
+        app.copy_only = true;
+        app.show("Reading text…");
+        app.event(Event::Read(Ok("Local copy".into())));
+        TEST_COPY.with(|v| assert_eq!(*v.borrow(), "Local copy"));
+        assert!(!app.editor.busy);
+        app.hide();
         tray::notify(h, app.icon, NIM_DELETE, "");
         DestroyIcon(app.icon);
         DestroyWindow(h);
@@ -225,4 +293,79 @@ fn languages() {
         }
     }
     assert_eq!(errors, 0);
+}
+
+#[test]
+#[ignore = "requires the ten OCR packs"]
+fn packs_all() {
+    let mut good = 0;
+    for (id, text) in [
+        "Good morning",
+        "Доброе утро",
+        "Қайырлы таң",
+        "Дякую за допомогу",
+        "おはようございます",
+        "早上好",
+        "Bonjour le monde",
+        "Guten Morgen",
+        "Buenos días",
+        "안녕하세요",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut crop = unsafe { sample(text, false) };
+        crop.stroke.path = vec![(121., 70.), (358., 69.), (600., 72.)];
+        let start = Instant::now();
+        let result = packs::read(&crop, id);
+        println!("{text}: {result:?} {:?}", start.elapsed());
+        memory();
+        if result.is_some_and(|(s, _)| s.replace(' ', "") == text.replace(' ', "")) {
+            good += 1
+        }
+        let _ap = ocr::Apartment::open().unwrap();
+        let auto = ocr::recognize(crop, None).unwrap();
+        println!("Auto: {auto}");
+        assert_eq!(auto.replace(' ', ""), text.replace(' ', ""));
+    }
+    println!("{good}/10 exact");
+    assert_eq!(good, 10);
+}
+
+#[test]
+fn directions() {
+    let mut e = Editor::default();
+    let mut s = Settings { from: None, to: 1 };
+    assert_eq!(e.pair(s), (None, 1));
+    e.input = 1;
+    assert_eq!(e.pair(s), (Some(1), 0));
+    e.detected = Some(4);
+    assert_eq!(e.pair(s), (Some(1), 4));
+    s.from = Some(2);
+    assert_eq!(e.pair(s), (Some(1), 2));
+    s.to = 6;
+    e.input = 0;
+    assert_eq!(e.pair(s), (Some(2), 6));
+}
+
+#[test]
+#[ignore = "requires Windows English OCR"]
+fn curve_on_image() {
+    let _ap = ocr::Apartment::open().unwrap();
+    let mut crop = unsafe { sample("Hello world again", false) };
+    // Cross the first word and second word, bend below the third, and
+    // retrace part of the line. Its bounding rectangle contains all three.
+    crop.stroke = stroke::Stroke {
+        path: vec![
+            (131., 72.),
+            (210., 61.),
+            (274., 75.),
+            (285., 114.),
+            (392., 108.),
+            (287., 110.),
+            (278., 72.),
+        ],
+        radius: 3.,
+    };
+    assert_eq!(ocr::recognize(crop, Some(0)).unwrap(), "Hello world");
 }

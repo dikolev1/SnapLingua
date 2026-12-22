@@ -149,7 +149,7 @@ impl Drop for Handle {
 }
 unsafe fn get(path: &str) -> Result<Vec<u8>, &'static str> {
     let session = Handle::new(WinHttpOpen(
-        wide("SnapLingua/0.1").as_ptr(),
+        wide("SnapLingua/0.2").as_ptr(),
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         null(),
         null(),

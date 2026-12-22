@@ -40,14 +40,6 @@ impl Settings {
             ),
         )
     }
-    pub fn pair(self) -> String {
-        format!(
-            "{}   →   {}",
-            self.from.map(|i| LANG[i].0).unwrap_or("auto"),
-            LANG[self.to].0
-        )
-        .to_uppercase()
-    }
 }
 
 pub unsafe fn notify(hwnd: HWND, icon: HICON, op: u32, info: &str) -> bool {
@@ -103,7 +95,7 @@ pub unsafe fn menu(hwnd: HWND, s: Settings) -> usize {
     item(m, 1, "Translate screen\tAlt+Q", 0);
     item(m, 2, "Copy from screen\tAlt+C", 0);
     item(m, 4, "Translate clipboard", 0);
-    item(m, 0, "Translate selection\tAlt+T", MF_GRAYED);
+    item(m, 8, "Type to translate\tAlt+T", 0);
     item(m, 0, "", MF_SEPARATOR);
     languages(m, "From", 100, s.from);
     languages(m, "Translate to", 200, Some(s.to));
@@ -128,5 +120,5 @@ pub unsafe fn menu(hwnd: HWND, s: Settings) -> usize {
     id
 }
 pub unsafe fn help(hwnd: HWND) {
-    MessageBoxW(hwnd,wide("Alt+Q   Click a word or drag around text to translate.\nAlt+C   Capture and copy locally.\nAlt+T   Translate selected text in accessible apps.\nEsc       Close or cancel.\n\nChoose From and Translate to in the tray menu. Click the language pair on a result to change the target. For pictures, recognition depends on installed Windows OCR packs. If the text is selectable, Alt+T works without OCR.\n\nTranslation sends text to MyMemory over HTTPS (500 UTF-8 bytes per request). Avoid sensitive text. Screenshots stay on this PC. Up to 96 recent translations are cached in RAM for reuse for 15 minutes. You can clear them from the tray.").as_ptr(),wide("SnapLingua  •  Help and privacy").as_ptr(),MB_OK|MB_ICONINFORMATION);
+    MessageBoxW(hwnd,wide("Alt+Q   Click a word or sweep across words to translate.\nAlt+C   Sweep to copy locally.\nAlt+T   Translate the active selection or open the editor.\n\nType in either field. Enter translates immediately. Click a language label to change it. Auto uses the detected language or defaults to English for reverse translation.\n\nCtrl+C   Copy translation and close.\nCtrl+C+C   Hold Ctrl and tap C twice for the original.\nEsc   Dismiss.\n\nText is sent to MyMemory after a typing pause (500 UTF-8 bytes per request). Avoid confidential text. Images stay local. You can clear the memory cache from the tray.").as_ptr(),wide("SnapLingua  •  Help and privacy").as_ptr(),MB_OK|MB_ICONINFORMATION);
 }

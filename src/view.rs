@@ -1,24 +1,21 @@
 use super::*;
 use std::cell::RefCell;
 
-pub const W: i32 = 394;
-pub const H: i32 = 238;
+pub const W: i32 = 420;
+pub const H: i32 = 340;
 const BG: u32 = 0x261b13;
-const PANEL: u32 = 0x3c2e23;
+pub const PANEL: u32 = 0x3c2e23;
 const MINT: u32 = 0xcded75;
-const TEXT: u32 = 0xfffaf4;
+pub const TEXT: u32 = 0xfffaf4;
 const SOFT: u32 = 0xdbc2ac;
 
 #[derive(Default)]
 pub struct Card {
-    pub title: String,
-    pub original: String,
-    pub output: String,
+    pub labels: [String; 2],
     pub status: String,
-    pub ready: bool,
     pub local: bool,
-    pub scroll: i32,
-    pub max_scroll: i32,
+    pub ready: bool,
+
     pub scale: f32,
     pub error: bool,
 }
@@ -26,7 +23,7 @@ pub struct Card {
 pub enum Scene {
     #[default]
     None,
-    Select(Option<RECT>),
+    Select(Vec<POINT>),
     Result(Card),
 }
 thread_local! { static SCENE:RefCell<Scene>=RefCell::new(Scene::None); }
@@ -49,12 +46,86 @@ pub fn scale() -> f32 {
         _ => 1.,
     })
 }
-pub fn copy_text(translated: bool) -> String {
-    SCENE.with(|v| match &*v.borrow() {
-        Scene::Result(c) if translated && c.ready => c.output.clone(),
-        Scene::Result(c) if !translated => c.original.clone(),
-        _ => String::new(),
+pub fn push(p: POINT) {
+    SCENE.with(|v| {
+        if let Scene::Select(points) = &mut *v.borrow_mut() {
+            points.push(p);
+        }
     })
+}
+thread_local! {static SETTING:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+pub fn setting() -> bool {
+    SETTING.get()
+}
+pub unsafe fn field(h: HWND, i: usize) -> HWND {
+    GetDlgItem(h, 100 + i as i32)
+}
+pub unsafe fn value(h: HWND, i: usize) -> String {
+    let e = field(h, i);
+    let n = GetWindowTextLengthW(e).max(0) + 1;
+    let mut buf = vec![0u16; n as usize];
+    let got = GetWindowTextW(e, buf.as_mut_ptr(), n);
+    String::from_utf16_lossy(&buf[..got as usize]).replace("\r\n", "\n")
+}
+pub unsafe fn set(h: HWND, i: usize, s: &str) {
+    SETTING.set(true);
+    SetWindowTextW(
+        field(h, i),
+        wide(&s.replace("\r\n", "\n").replace('\n', "\r\n")).as_ptr(),
+    );
+    SETTING.set(false);
+}
+pub unsafe fn editors(h: HWND, scale: f32, local: bool) -> HFONT {
+    let px = |n: i32| (n as f32 * scale).round() as i32;
+    let font = CreateFontW(
+        -px(18),
+        0,
+        0,
+        0,
+        450,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        0,
+        0,
+        CLEARTYPE_QUALITY as u32,
+        0,
+        wide("Segoe UI").as_ptr(),
+    );
+    for i in 0..if local { 1 } else { 2 } {
+        let e = CreateWindowExW(
+            0,
+            wide("EDIT").as_ptr(),
+            null(),
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
+            px(28),
+            px(73 + i * 108),
+            px(364),
+            px(if local { 164 } else { 55 }),
+            h,
+            (100 + i) as HMENU,
+            GetModuleHandleW(null()),
+            null(),
+        );
+        SendMessageW(e, WM_SETFONT, font as usize, 1);
+        SendMessageW(e, 197, 4096, 0); // EM_SETLIMITTEXT
+    }
+    font
+}
+pub unsafe fn destroy_editors(h: HWND, font: HFONT) {
+    for i in 0..2 {
+        let e = field(h, i);
+        if !e.is_null() {
+            DestroyWindow(e);
+        }
+    }
+    if !font.is_null() {
+        DeleteObject(font);
+    }
 }
 unsafe fn fill(dc: HDC, r: RECT, color: u32) {
     let b = CreateSolidBrush(color);
@@ -123,88 +194,63 @@ impl Canvas {
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
     }
-    unsafe fn paint(&self, c: &mut Card) {
+    unsafe fn paint(&self, c: &Card) {
         let dc = self.dc;
         SetBkMode(dc, TRANSPARENT as i32);
         fill(dc, self.rect(0, 0, W + 1, H + 1), BG);
         let single = DT_SINGLELINE | DT_VCENTER;
         self.label(
             "SnapLingua",
-            self.rect(19, 10, 105, 26),
-            15,
+            self.rect(19, 6, 130, 28),
+            16,
             700,
             MINT,
             single,
         );
         self.label(
-            &c.title,
-            self.rect(128, 10, 200, 26),
-            13,
-            600,
+            if c.local { "LOCAL COPY" } else { "MyMemory" },
+            self.rect(180, 7, 184, 27),
+            12,
+            500,
             SOFT,
             single | DT_RIGHT,
         );
         self.label(
             "×",
-            self.rect(346, 5, 40, 33),
+            self.rect(373, 2, 34, 34),
             22,
             400,
             SOFT,
             single | DT_CENTER,
         );
-        fill(dc, self.rect(20, 44, 354, 1), PANEL);
-        self.label(
-            &c.original,
-            self.rect(20, 54, 354, 41),
-            15,
-            400,
-            SOFT,
-            DT_WORDBREAK | DT_EDITCONTROL,
-        );
-        let size = if c.output.chars().count() > 45 {
-            16
-        } else {
-            22
-        };
-        let mut bounds = self.rect(19, 96, 356, 62);
-        let font = CreateFontW(
-            -(size as f32 * self.scale).round() as i32,
-            0,
-            0,
-            0,
-            600,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            0,
-            0,
-            CLEARTYPE_QUALITY as u32,
-            0,
-            wide("Segoe UI").as_ptr(),
-        );
-        let prev = SelectObject(dc, font);
-        let mut text = wide(&c.output);
-        let flags = DT_WORDBREAK | DT_NOPREFIX;
-        let mut measure = bounds;
-        DrawTextW(dc, text.as_mut_ptr(), -1, &mut measure, flags | DT_CALCRECT);
-        let height = measure.bottom - measure.top;
-        let limit = (height - (bounds.bottom - bounds.top)).max(0);
-        c.max_scroll = (limit as f32 / self.scale).ceil() as i32;
-        c.scroll = c.scroll.min(c.max_scroll);
-        let saved = SaveDC(dc);
-        IntersectClipRect(dc, bounds.left, bounds.top, bounds.right, bounds.bottom);
-        bounds.top -= (c.scroll as f32 * self.scale) as i32;
-        bounds.bottom = bounds.top + height + 2;
-        SetTextColor(dc, if c.error { 0xaac1ff } else { TEXT });
-        DrawTextW(dc, text.as_mut_ptr(), -1, &mut bounds, flags);
-        RestoreDC(dc, saved);
-        SelectObject(dc, prev);
-        DeleteObject(font);
-        if limit > 0 {
+        for i in 0..if c.local { 1 } else { 2 } {
+            let y = 39 + 108 * i;
+            let r = self.rect(16, y, 388, if c.local { 207 } else { 99 });
+            let brush = CreateSolidBrush(PANEL);
+            let old = SelectObject(dc, brush);
+            let pen = SelectObject(dc, GetStockObject(NULL_PEN));
+            let curve = (19. * self.scale) as i32;
+            RoundRect(dc, r.left, r.top, r.right, r.bottom, curve, curve);
+            SelectObject(dc, pen);
+            SelectObject(dc, old);
+            DeleteObject(brush);
             self.label(
-                "Scroll ↕",
-                self.rect(294, 160, 80, 21),
+                &c.labels[i as usize],
+                self.rect(28, y + 4, 254, 26),
+                14,
+                600,
+                MINT,
+                single,
+            );
+            self.label(
+                if c.local {
+                    "Original"
+                } else if i == 0 {
+                    "Foreign"
+                } else {
+                    "My language"
+                },
+                self.rect(285, y + 4, 106, 26),
                 12,
                 400,
                 SOFT,
@@ -213,15 +259,15 @@ impl Canvas {
         }
         self.label(
             &c.status,
-            self.rect(20, 160, 354, 21),
-            12,
+            self.rect(20, 251, 382, 28),
+            13,
             400,
-            MINT,
+            if c.error { 0xb8baff } else { SOFT },
             single,
         );
-        self.button(self.rect(18, 186, 160, 36), "Copy original", false);
+        self.button(self.rect(16, 284, 185, 39), "Copy original", false);
         self.button(
-            self.rect(185, 186, 191, 36),
+            self.rect(209, 284, 195, 39),
             if c.local { "Done" } else { "Copy translation" },
             c.ready || c.local,
         );
@@ -230,16 +276,15 @@ impl Canvas {
 pub unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = zeroed();
     let dc = BeginPaint(hwnd, &mut ps);
-    SCENE.with(|v| match &mut *v.borrow_mut() {
-        Scene::Select(r) => {
+    SCENE.with(|v| match &*v.borrow() {
+        Scene::Select(points) => {
             fill(dc, ps.rcPaint, 0x1c1007);
-            if let Some(r) = r {
-                let b = CreateSolidBrush(MINT);
-                FrameRect(dc, r, b);
-                DeleteObject(b);
-                let mut inner = *r;
-                InflateRect(&mut inner, -2, -2);
-                fill(dc, inner, 0xffffff);
+            if points.len() > 1 {
+                let pen = CreatePen(PS_SOLID, 7, MINT);
+                let old = SelectObject(dc, pen);
+                Polyline(dc, points.as_ptr(), points.len() as i32);
+                SelectObject(dc, old);
+                DeleteObject(pen);
             }
         }
         Scene::Result(c) => {

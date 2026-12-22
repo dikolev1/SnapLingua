@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 mod ocr;
+mod packs;
+mod stroke;
 #[cfg(test)]
 mod tests;
 mod translate;
@@ -31,6 +33,9 @@ const MENU: u32 = WM_APP + 2;
 const DONE: u32 = WM_APP + 3;
 const BLUR: u32 = WM_APP + 4;
 const QUIT: u32 = WM_APP + 5;
+const EDITED: u32 = WM_APP + 6;
+const TYPING: usize = 2;
+const CHORD: usize = 3;
 const UNICODE: u32 = 13;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -64,6 +69,14 @@ unsafe fn clipboard() -> Option<String> {
     CloseClipboard();
     result
 }
+#[cfg(test)]
+thread_local! {static TEST_COPY:std::cell::RefCell<String>=std::cell::RefCell::new(String::new());}
+#[cfg(test)]
+unsafe fn copy(_: HWND, s: &str) -> bool {
+    TEST_COPY.with(|v| *v.borrow_mut() = s.to_owned());
+    true
+}
+#[cfg(not(test))]
 unsafe fn copy(hwnd: HWND, s: &str) -> bool {
     if s.is_empty() {
         return false;
@@ -102,14 +115,32 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_ACTIVATE if w & 0xffff == 0 => {
             PostMessageW(h, BLUR, 0, 0);
         }
-        WM_SETCURSOR => {
+        WM_CTLCOLOREDIT => {
+            let dc = w as HDC;
+            SetTextColor(dc, view::TEXT);
+            SetBkColor(dc, view::PANEL);
+            SetDCBrushColor(dc, view::PANEL);
+            return GetStockObject(DC_BRUSH) as LRESULT;
+        }
+        WM_COMMAND
+            if (w >> 16) as u32 == EN_CHANGE
+                && !view::setting()
+                && (100..=101).contains(&(w & 0xffff)) =>
+        {
+            PostMessageW(h, EDITED, (w & 0xffff) - 100, l);
+        }
+        WM_SETCURSOR if w == h as usize => {
             let id = if !view::showing() {
                 IDC_CROSS
             } else {
                 let mut p = cursor();
                 ScreenToClient(h, &mut p);
                 let y = p.y as f32 / view::scale();
-                if y >= 185. || (y < 44. && p.x as f32 > 128. * view::scale()) {
+                if y >= 284.
+                    || (39. ..=70.).contains(&y)
+                    || (147. ..=178.).contains(&y)
+                    || (y < 36. && p.x as f32 > 366. * view::scale())
+                {
                     IDC_HAND
                 } else {
                     IDC_ARROW
@@ -129,16 +160,42 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
 }
 
 enum Event {
+    Selection(String),
     Read(Result<String, &'static str>),
     Translated(Result<Translation, &'static str>),
 }
+#[derive(Default)]
+struct Editor {
+    font: HFONT,
+    input: usize,
+    detected: Option<usize>,
+    first: Option<Instant>,
+    copy_when_ready: bool,
+    busy: bool,
+}
+impl Editor {
+    fn foreign(&self, s: Settings) -> usize {
+        s.from
+            .or(self.detected.filter(|i| *i != s.to))
+            .unwrap_or(if s.to == 0 { 1 } else { 0 })
+    }
+    fn pair(&self, s: Settings) -> (Option<usize>, usize) {
+        if self.input == 1 {
+            (Some(s.to), self.foreign(s))
+        } else {
+            (s.from, s.to)
+        }
+    }
+}
+
 struct App {
     h: HWND,
     icon: HICON,
     settings: Settings,
     selecting: bool,
     copy_only: bool,
-    anchor: Option<POINT>,
+    path: Vec<POINT>,
+    editor: Editor,
     position: POINT,
     request: usize,
     start: Instant,
@@ -149,7 +206,11 @@ struct App {
 impl App {
     unsafe fn hide(&mut self) {
         self.request = self.request.wrapping_add(1);
-        self.anchor = None;
+        self.path.clear();
+        KillTimer(self.h, TYPING);
+        KillTimer(self.h, CHORD);
+        view::destroy_editors(self.h, self.editor.font);
+        self.editor = Editor::default();
         ReleaseCapture();
         KillTimer(self.h, 1);
         ShowWindow(self.h, SW_HIDE);
@@ -172,9 +233,9 @@ impl App {
         self.hide();
         self.selecting = true;
         self.copy_only = copy_only;
-        view::scene(Scene::Select(None));
+        view::scene(Scene::Select(Vec::new()));
         SetWindowRgn(self.h, null_mut(), 0);
-        SetLayeredWindowAttributes(self.h, 0xffffff, 68, LWA_ALPHA | LWA_COLORKEY);
+        SetLayeredWindowAttributes(self.h, 0, 90, LWA_ALPHA);
         SetWindowPos(
             self.h,
             HWND_TOPMOST,
@@ -189,7 +250,7 @@ impl App {
         redraw(self.h);
         SetCursor(LoadCursorW(null_mut(), IDC_CROSS));
     }
-    unsafe fn show(&self, msg: &str) {
+    unsafe fn show(&mut self, msg: &str) {
         let p = self.position;
         let monitor = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
         let mut info: MONITORINFO = zeroed();
@@ -211,37 +272,56 @@ impl App {
             (p.y - h - 16).max(r.top + 5)
         };
         view::scene(Scene::Result(Card {
-            title: if self.copy_only {
-                "LOCAL".into()
-            } else {
-                self.settings.pair() + "   ▾"
-            },
-            output: msg.into(),
+            status: msg.into(),
             scale,
             local: self.copy_only,
             ..Default::default()
         }));
+        self.labels();
         SetLayeredWindowAttributes(self.h, 0, 240, LWA_ALPHA);
         let arc = (28. * scale) as i32;
         SetWindowRgn(self.h, CreateRoundRectRgn(0, 0, w + 1, h + 1, arc, arc), 0);
+        self.editor.font = view::editors(self.h, scale, self.copy_only);
         SetWindowPos(self.h, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
         SetForegroundWindow(self.h);
         SetFocus(self.h);
         redraw(self.h);
     }
-    unsafe fn error(&self, msg: &str) {
+    fn labels(&self) {
+        let top = if self.copy_only {
+            "Local OCR".into()
+        } else if let Some(i) = self.settings.from {
+            format!("{}   ▾", LANG[i].1)
+        } else if self.editor.input == 1 {
+            format!("{}   ▾", LANG[self.editor.foreign(self.settings)].1)
+        } else if let Some(i) = self.editor.detected {
+            format!("Auto · {}   ▾", LANG[i].1)
+        } else {
+            "Detect automatically   ▾".into()
+        };
+        view::update(|c| c.labels = [top, format!("{}   ▾", LANG[self.settings.to].1)]);
+    }
+    unsafe fn status(&self, s: &str) {
+        view::update(|c| {
+            c.status = s.into();
+            c.error = false;
+        });
+        redraw(self.h);
+    }
+    unsafe fn error(&mut self, msg: &str) {
+        self.editor.busy = false;
+        self.editor.copy_when_ready = false;
         if !view::showing() {
             self.show("")
         }
         view::update(|c| {
-            c.output = msg.into();
             c.error = true;
             c.ready = false;
-            c.status = "Esc to dismiss".into()
+            c.status = msg.into()
         });
         redraw(self.h);
     }
-    unsafe fn work(&self, f: impl FnOnce(Settings) -> Event + Send + 'static) {
+    unsafe fn work(&mut self, f: impl FnOnce(Settings) -> Event + Send + 'static) {
         if self.active.fetch_add(1, Ordering::Relaxed) >= 3 {
             self.active.fetch_sub(1, Ordering::Relaxed);
             self.error("Still busy. Please try again in a moment.");
@@ -263,13 +343,14 @@ impl App {
         });
     }
     unsafe fn capture(&mut self) {
-        let Some(start) = self.anchor.take() else {
+        if self.path.is_empty() {
             return;
-        };
+        }
         self.start = Instant::now();
-        self.position = cursor();
+        self.position = *self.path.last().unwrap();
+        let path = std::mem::take(&mut self.path);
         self.hide();
-        let crop = ocr::capture(start, self.position);
+        let crop = ocr::capture(&path);
         self.show("Reading text…");
         match crop {
             Ok(crop) => self.work(move |s| {
@@ -279,67 +360,117 @@ impl App {
             Err(e) => self.error(e),
         }
     }
+    unsafe fn blank(&mut self) {
+        self.show("Type on either side   ·   Enter to translate now");
+        SetFocus(view::field(self.h, 0));
+    }
+    unsafe fn translate(&mut self) {
+        KillTimer(self.h, TYPING);
+        if self.copy_only || !view::showing() {
+            return;
+        }
+        let input = self.editor.input;
+        let text = view::value(self.h, input).trim().to_owned();
+        if text.is_empty() {
+            self.status("Type in either field to translate");
+            return;
+        }
+        self.request += 1;
+        self.editor.busy = true;
+        let (from, to) = self.editor.pair(self.settings);
+        self.status("Translating…");
+        self.work(move |_| Event::Translated(translate::translate(&text, from, to)));
+    }
+    unsafe fn changed(&mut self, i: usize, immediate: bool) {
+        self.request += 1;
+        self.start = Instant::now();
+        self.editor.input = i;
+        self.editor.busy = false;
+        self.editor.copy_when_ready = false;
+        KillTimer(self.h, TYPING);
+        KillTimer(self.h, CHORD);
+        self.editor.first = None;
+        if i == 0 {
+            self.editor.detected = None;
+        }
+        view::set(self.h, 1 - i, "");
+        view::update(|c| c.ready = false);
+        self.labels();
+        if view::value(self.h, i).trim().is_empty() {
+            self.status("Type on either side   ·   Enter to translate now");
+        } else if immediate {
+            self.translate();
+        } else {
+            self.status("Enter to translate now");
+            SetTimer(self.h, TYPING, 450, None);
+        }
+    }
     unsafe fn event(&mut self, ev: Event) {
         match ev {
-            Event::Read(Ok(text)) if !text.is_empty() => {
+            Event::Selection(text) if text.is_empty() => self.blank(),
+            Event::Selection(text) | Event::Read(Ok(text)) if !text.is_empty() => {
                 if !view::showing() {
                     self.show("")
                 }
-                view::update(|c| {
-                    c.original = text.clone();
-                    c.output = "Translating…".into();
-                    c.status = "MyMemory".into()
-                });
+                view::set(self.h, 0, &text);
                 if self.copy_only {
                     if copy(self.h, &text) {
-                        view::update(|c| {
-                            c.output = "Copied".into();
-                            c.status = "Saved to clipboard".into()
-                        });
+                        self.status("Copied to clipboard");
                         SetTimer(self.h, 1, 950, None);
                     } else {
                         self.error("Clipboard is busy. Try Copy original.")
                     }
                 } else {
-                    self.work(move |s| {
-                        Event::Translated(translate::translate(&text, s.from, s.to))
-                    });
+                    self.translate();
                 }
             }
-            Event::Read(Ok(_)) => {
-                self.error("No selection found. Try Alt+Q or translate from the clipboard.")
-            }
+            Event::Read(Ok(_)) | Event::Selection(_) => self.error("No text found."),
             Event::Read(Err(e)) | Event::Translated(Err(e)) => self.error(e),
             Event::Translated(Ok(t)) => {
-                view::update(|c| {
-                    c.title =
-                        format!("{}   →   {}   ▾", t.from, LANG[self.settings.to].0).to_uppercase();
-                    c.output = t.text;
-                    c.ready = true;
-                    c.status = format!(
-                        "{}   ·   {} ms",
-                        if t.cached { "Cached" } else { "MyMemory" },
-                        self.start.elapsed().as_millis()
-                    );
-                });
+                self.editor.busy = false;
+                if self.editor.input == 0 {
+                    let code = t.from.split('-').next().unwrap_or("");
+                    self.editor.detected = LANG
+                        .iter()
+                        .position(|l| l.0.split('-').next() == Some(code));
+                }
+                self.labels();
+                view::set(self.h, 1 - self.editor.input, &t.text);
+                view::update(|c| c.ready = true);
+                self.status(&format!(
+                    "{}    ·    Ctrl+C translation    ·    Ctrl+C+C original",
+                    if t.cached {
+                        "Cached".to_string()
+                    } else {
+                        format!("{} ms", self.start.elapsed().as_millis())
+                    }
+                ));
+                if self.editor.copy_when_ready {
+                    self.copy_result(true);
+                }
             }
         }
-        redraw(self.h);
     }
     unsafe fn command(&mut self, id: usize) {
         match id {
             1 | 2 => self.select(id == 2),
-            3 | 4 => {
+            3 | 4 | 8 => {
                 self.hide();
                 self.start = Instant::now();
                 self.copy_only = false;
                 self.position = cursor();
-                if id == 3 {
-                    self.work(|_| {
+                if id == 8 {
+                    self.blank();
+                } else if id == 3 {
+                    let active = GetForegroundWindow() as usize;
+                    self.work(move |_| {
                         let _ap = ocr::Apartment::open();
-                        Event::Read(ocr::selected().map_err(|_| {
-                            "Selection inaccessible. Try Alt+Q or translate from the clipboard."
-                        }))
+                        let text = ocr::selected(active as HWND).unwrap_or_default();
+                        Event::Selection(if GetForegroundWindow() as usize == active {
+                            text
+                        } else {
+                            String::new()
+                        })
                     });
                 } else {
                     self.event(Event::Read(clipboard().ok_or("Clipboard has no text.")))
@@ -366,35 +497,75 @@ impl App {
             _ => {}
         }
     }
-    unsafe fn copy_result(&self, translated: bool) {
-        let s = view::copy_text(translated);
-        if !s.is_empty() {
-            let ok = copy(self.h, &s);
-            view::update(|c| {
-                c.status = if ok {
-                    "Copied to clipboard"
-                } else {
-                    "Clipboard is busy"
-                }
-                .into()
-            });
-            redraw(self.h);
+    unsafe fn copy_result(&mut self, translated: bool) {
+        if !view::showing() {
+            return;
+        }
+        KillTimer(self.h, CHORD);
+        self.editor.first = None;
+        let i = if translated {
+            1 - self.editor.input
+        } else {
+            self.editor.input
+        };
+        let s = view::value(self.h, i);
+        if !s.trim().is_empty() {
+            if copy(self.h, &s) {
+                self.hide()
+            } else {
+                self.error("Clipboard is busy. Try again.")
+            }
+        } else if translated && !view::value(self.h, 1 - i).trim().is_empty() {
+            self.editor.copy_when_ready = true;
+            if !self.editor.busy {
+                self.translate();
+            }
+            if self.editor.busy {
+                self.status("Will copy when the translation is ready…");
+            }
+        }
+    }
+    unsafe fn chord(&mut self) {
+        if self.copy_only
+            || self
+                .editor
+                .first
+                .is_some_and(|t| t.elapsed().as_millis() <= 320)
+        {
+            self.copy_result(false)
+        } else {
+            self.editor.first = Some(Instant::now());
+            SetTimer(self.h, CHORD, 320, None);
         }
     }
     unsafe fn action(&mut self, l: LPARAM) {
         let x = (l as i16 as f32 / view::scale()) as i32;
         let y = ((l >> 16) as i16 as f32 / view::scale()) as i32;
-        if y < 43 && x >= 340 {
+        if y < 38 && x >= 365 {
             self.hide();
             return;
         }
-        if y < 43 && x > 125 && !self.copy_only {
+        if !self.copy_only && ((39..72).contains(&y) || (147..180).contains(&y)) {
+            let top = y < 100;
             let m = CreatePopupMenu();
+            let selected = if top {
+                self.settings.from
+            } else {
+                Some(self.settings.to)
+            };
+            if top {
+                AppendMenuW(
+                    m,
+                    if selected.is_none() { MF_CHECKED } else { 0 },
+                    99,
+                    wide("Detect automatically").as_ptr(),
+                );
+            }
             for (i, (_, name)) in LANG.iter().enumerate() {
                 AppendMenuW(
                     m,
-                    if self.settings.to == i { MF_CHECKED } else { 0 },
-                    200 + i,
+                    if selected == Some(i) { MF_CHECKED } else { 0 },
+                    if top { 100 + i } else { 200 + i },
                     wide(name).as_ptr(),
                 );
             }
@@ -404,21 +575,38 @@ impl App {
             DestroyMenu(m);
             if id != 0 {
                 self.command(id);
-                let text = view::copy_text(false);
-                if !text.is_empty() {
-                    self.request += 1;
-                    self.start = Instant::now();
-                    self.show("");
-                    self.event(Event::Read(Ok(text)));
-                }
+                self.changed(self.editor.input, true);
             }
-        } else if (185..=223).contains(&y) && (18..377).contains(&x) {
-            if x >= 182 && self.copy_only {
+        } else if (284..324).contains(&y) && (16..404).contains(&x) {
+            if x >= 205 && self.copy_only {
                 self.hide()
             } else {
-                self.copy_result(x >= 182)
+                self.copy_result(x >= 205)
             }
         }
+    }
+    unsafe fn sample_path(&mut self, l: LPARAM) {
+        let local = POINT {
+            x: l as i16 as i32,
+            y: (l >> 16) as i16 as i32,
+        };
+        let mut p = local;
+        ClientToScreen(self.h, &mut p);
+        if let Some(prev) = self.path.last() {
+            let (dx, dy) = (prev.x - p.x, prev.y - p.y);
+            if dx == 0 && dy == 0 {
+                return;
+            }
+            let area = RECT {
+                left: local.x + dx.min(0) - 6,
+                top: local.y + dy.min(0) - 6,
+                right: local.x + dx.max(0) + 6,
+                bottom: local.y + dy.max(0) + 6,
+            };
+            InvalidateRect(self.h, &area, 0);
+        }
+        self.path.push(p);
+        view::push(local);
     }
     unsafe fn run(&mut self) {
         let restart = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
@@ -427,39 +615,67 @@ impl App {
             match msg.message {
                 WM_HOTKEY => self.command(msg.wParam),
                 WM_KEYDOWN | WM_SYSKEYDOWN if msg.wParam == VK_ESCAPE as usize => self.hide(),
-                WM_RBUTTONDOWN => self.hide(),
-                WM_TIMER if msg.wParam == 1 && self.copy_only && view::showing() => self.hide(),
-                WM_MOUSEWHEEL if view::showing() => {
-                    let delta = (msg.wParam >> 16) as i16;
-                    view::update(|c| {
-                        c.scroll =
-                            (c.scroll - if delta > 0 { 36 } else { -36 }).clamp(0, c.max_scroll)
-                    });
-                    redraw(self.h);
+                WM_RBUTTONDOWN if msg.hwnd == self.h => self.hide(),
+                EDITED
+                    if view::showing()
+                        && !self.copy_only
+                        && msg.wParam < 2
+                        && view::field(self.h, msg.wParam) == msg.lParam as HWND =>
+                {
+                    self.changed(msg.wParam, false)
                 }
-                WM_KEYDOWN if msg.wParam == VK_C as usize && GetKeyState(VK_CONTROL as i32) < 0 => {
-                    self.copy_result(!self.copy_only && GetKeyState(VK_SHIFT as i32) >= 0);
+                WM_TIMER if msg.wParam == 1 && self.copy_only && view::showing() => self.hide(),
+                WM_TIMER if msg.wParam == TYPING => self.translate(),
+                WM_TIMER if msg.wParam == CHORD && self.editor.first.is_some() => {
+                    self.copy_result(true)
+                }
+                WM_KEYDOWN
+                    if view::showing()
+                        && msg.wParam == VK_C as usize
+                        && GetKeyState(VK_CONTROL as i32) < 0 =>
+                {
+                    if msg.lParam & (1 << 30) == 0 {
+                        self.chord();
+                    }
+                }
+                WM_KEYUP if msg.wParam == VK_CONTROL as usize && self.editor.first.is_some() => {
+                    self.copy_result(true)
+                }
+                WM_KEYDOWN
+                    if view::showing()
+                        && msg.wParam == VK_RETURN as usize
+                        && GetKeyState(VK_SHIFT as i32) >= 0 =>
+                {
+                    self.translate()
+                }
+                WM_KEYDOWN
+                    if view::showing() && msg.wParam == VK_TAB as usize && !self.copy_only =>
+                {
+                    SetFocus(view::field(
+                        self.h,
+                        usize::from(GetFocus() == view::field(self.h, 0)),
+                    ));
+                }
+                WM_KEYDOWN
+                    if msg.wParam == VK_A as usize
+                        && GetKeyState(VK_CONTROL as i32) < 0
+                        && msg.hwnd != self.h =>
+                {
+                    SendMessageW(msg.hwnd, 177, 0, -1);
                 }
                 WM_LBUTTONDOWN if self.selecting => {
-                    self.anchor = Some(cursor());
+                    self.path.clear();
+                    self.sample_path(msg.lParam);
                     SetCapture(self.h);
                 }
-                WM_MOUSEMOVE if self.selecting && self.anchor.is_some() => {
-                    let mut a = self.anchor.unwrap();
-                    let mut b = cursor();
-                    ScreenToClient(self.h, &mut a);
-                    ScreenToClient(self.h, &mut b);
-                    let rect = RECT {
-                        left: a.x.min(b.x),
-                        right: a.x.max(b.x),
-                        top: a.y.min(b.y),
-                        bottom: a.y.max(b.y),
-                    };
-                    view::scene(Scene::Select(Some(rect)));
-                    InvalidateRect(self.h, null(), 0);
+                WM_MOUSEMOVE if self.selecting && !self.path.is_empty() => {
+                    self.sample_path(msg.lParam)
                 }
-                WM_LBUTTONUP if self.selecting => self.capture(),
-                WM_LBUTTONUP if view::showing() => self.action(msg.lParam),
+                WM_LBUTTONUP if self.selecting && !self.path.is_empty() => {
+                    self.sample_path(msg.lParam);
+                    self.capture();
+                }
+                WM_LBUTTONUP if msg.hwnd == self.h && view::showing() => self.action(msg.lParam),
                 BLUR if GetForegroundWindow() != self.h && IsWindowVisible(self.h) != 0 => {
                     self.hide()
                 }
@@ -512,7 +728,7 @@ fn main() {
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             name.as_ptr(),
             name.as_ptr(),
-            WS_POPUP,
+            WS_POPUP | WS_CLIPCHILDREN,
             0,
             0,
             1,
@@ -556,7 +772,8 @@ fn main() {
             settings: Settings::load(),
             selecting: false,
             copy_only: false,
-            anchor: None,
+            path: Vec::new(),
+            editor: Editor::default(),
             position: zeroed(),
             start: Instant::now(),
             request: 0,

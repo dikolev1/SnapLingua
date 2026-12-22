@@ -1,4 +1,7 @@
-use crate::translate::LANG;
+use crate::{
+    stroke::{Stroke, Word},
+    translate::LANG,
+};
 use std::ptr::null_mut;
 use windows::{
     core::Result as WinResult,
@@ -26,8 +29,74 @@ impl Drop for Apartment {
     }
 }
 
-pub fn selected() -> WinResult<String> {
+// Standard Edit controls (including WinForms) sometimes expose only a
+// ValuePattern through UI Automation. Inspect the focused control's actual
+// selection, with short timeouts and no synthesized Ctrl+C or clipboard reads.
+unsafe fn edit_selection(active: HWND) -> Option<String> {
+    let mut gui: GUITHREADINFO = std::mem::zeroed();
+    gui.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+    let tid = GetWindowThreadProcessId(active, null_mut());
+    if tid == 0 || GetGUIThreadInfo(tid, &mut gui) == 0 || gui.hwndFocus.is_null() {
+        return None;
+    }
+    let edit = gui.hwndFocus;
+    let mut buf = [0u16; 256];
+    let len = GetClassNameW(edit, buf.as_mut_ptr(), 256);
+    let class = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+    if class != "edit" && !class.starts_with("windowsforms10.edit.") {
+        return None;
+    }
+    let send = |msg, w, l| {
+        let mut result = 0;
+        (SendMessageTimeoutW(
+            edit,
+            msg,
+            w,
+            l,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
+            90,
+            &mut result,
+        ) != 0)
+            .then_some(result)
+    };
+    const EM_GETSEL: u32 = 176;
+    const EM_GETPASSWORDCHAR: u32 = 210;
+    if GetWindowLongW(edit, GWL_STYLE) & ES_PASSWORD != 0 || send(EM_GETPASSWORDCHAR, 0, 0)? != 0 {
+        return Some(String::new());
+    }
+    let range = send(EM_GETSEL, 0, 0)?;
+    if range as u32 == u32::MAX {
+        return None;
+    }
+    let start = range & 0xffff;
+    let end = (range >> 16) & 0xffff;
+    if start >= end {
+        return Some(String::new());
+    }
+    let mut text = vec![0u16; end + 1];
+    let n = send(WM_GETTEXT, text.len(), text.as_mut_ptr() as isize)?;
+    if n < end
+        || send(EM_GETSEL, 0, 0)? != range
+        || GetGUIThreadInfo(tid, &mut gui) == 0
+        || gui.hwndFocus != edit
+    {
+        return Some(String::new());
+    }
+    Some(
+        String::from_utf16_lossy(&text[start..end])
+            .trim()
+            .to_owned(),
+    )
+}
+
+pub fn selected(active: HWND) -> WinResult<String> {
     unsafe {
+        if active.is_null() || GetForegroundWindow() != active {
+            return Ok(String::new());
+        }
+        if let Some(text) = edit_selection(active) {
+            return Ok(text);
+        }
         let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
         let el = ui.GetFocusedElement()?;
         if el.CurrentIsPassword()?.as_bool() {
@@ -47,31 +116,32 @@ pub struct Crop {
     pub w: i32,
     pub h: i32,
     pub pixels: Vec<u8>,
-    pub point: Option<(f32, f32)>,
+    pub stroke: Stroke,
 }
 
-pub unsafe fn capture(start: POINT, end: POINT) -> Result<Crop, &'static str> {
-    let click = (start.x - end.x).abs() < 5 && (start.y - end.y).abs() < 5;
+pub unsafe fn capture(path: &[POINT]) -> Result<Crop, &'static str> {
+    let start = *path.first().ok_or("Select a word.")?;
+    let mut min = start;
+    let mut max = start;
+    for p in path {
+        min.x = min.x.min(p.x);
+        min.y = min.y.min(p.y);
+        max.x = max.x.max(p.x);
+        max.y = max.y.max(p.y);
+    }
+    let click = max.x - min.x < 5 && max.y - min.y < 5;
     let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
     let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
     let right = left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
     let bottom = top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    let (x, y, r, b) = if click {
-        (start.x - 200, start.y - 48, start.x + 200, start.y + 48)
-    } else {
-        (
-            start.x.min(end.x) - 3,
-            start.y.min(end.y) - 3,
-            start.x.max(end.x) + 3,
-            start.y.max(end.y) + 3,
-        )
-    };
+    // Include the ends of words even when the sweep starts mid-glyph.
+    let (x, y, r, b) = (min.x - 180, min.y - 42, max.x + 180, max.y + 42);
     let x = x.max(left);
     let y = y.max(top);
     let cw = r.min(right) - x;
     let ch = b.min(bottom) - y;
     if cw < 2 || ch < 2 {
-        return Err("Drag a box around the text.");
+        return Err("Sweep through the text.");
     }
     let scale = (if ch < 120 { 2.0_f32 } else { 1.0 })
         .min(2400.0 / cw.max(ch) as f32)
@@ -110,7 +180,19 @@ pub unsafe fn capture(start: POINT, end: POINT) -> Result<Crop, &'static str> {
         w,
         h,
         pixels,
-        point: click.then_some(((start.x - x) as f32 * scale, (start.y - y) as f32 * scale)),
+        stroke: Stroke {
+            path: path
+                .iter()
+                .take(if click { 1 } else { path.len() })
+                .map(|p| {
+                    (
+                        (p.x - x) as f32 * w as f32 / cw as f32,
+                        (p.y - y) as f32 * h as f32 / ch as f32,
+                    )
+                })
+                .collect(),
+            radius: 3.0 * scale,
+        },
     })
 }
 fn bitmap(crop: &Crop) -> WinResult<SoftwareBitmap> {
@@ -120,36 +202,21 @@ fn bitmap(crop: &Crop) -> WinResult<SoftwareBitmap> {
     SoftwareBitmap::CreateCopyFromBuffer(&buf, BitmapPixelFormat::Bgra8, crop.w, crop.h)
 }
 
-fn read(
-    engine: &OcrEngine,
-    bitmap: &SoftwareBitmap,
-    point: Option<(f32, f32)>,
-) -> WinResult<String> {
-    let result = engine.RecognizeAsync(bitmap)?.get()?;
-    let mut lines = Vec::new();
-    let mut closest = 0.65_f32;
-    let mut word = String::new();
-    for line in result.Lines()? {
-        if let Some((x, y)) = point {
-            for item in line.Words()? {
-                let r = item.BoundingRect()?;
-                let dx = (r.X - x).max(x - r.X - r.Width).max(0.0);
-                let dy = (r.Y - y).max(y - r.Y - r.Height).max(0.0);
-                let distance = dx.hypot(dy) / r.Height.max(1.);
-                if distance < closest {
-                    closest = distance;
-                    word = item.Text()?.to_string_lossy();
-                }
-            }
-        } else {
-            lines.push(line.Text()?.to_string_lossy())
+fn read(engine: &OcrEngine, image: &SoftwareBitmap, stroke: &Stroke) -> WinResult<String> {
+    let result = engine.RecognizeAsync(image)?.get()?;
+    let mut words = Vec::new();
+    for (line, item) in result.Lines()?.into_iter().enumerate() {
+        for w in item.Words()? {
+            let r = w.BoundingRect()?;
+            words.push(Word {
+                line,
+                text: w.Text()?.to_string_lossy(),
+                bounds: [r.X, r.Y, r.X + r.Width, r.Y + r.Height],
+                confidence: 0.,
+            });
         }
     }
-    Ok(if point.is_some() {
-        word.trim().to_owned()
-    } else {
-        lines.join("\n").trim().to_owned()
-    })
+    Ok(stroke.select(&words).0)
 }
 
 fn score(s: &str, lang: &str) -> i32 {
@@ -212,14 +279,23 @@ fn engines() -> Vec<(String, Language)> {
 }
 pub fn recognize(crop: Crop, source: Option<usize>) -> Result<String, &'static str> {
     let image = bitmap(&crop).map_err(|_| "Could not prepare this selection.")?;
-    let point = crop.point;
-    drop(crop);
+
     let langs = engines();
     let requested = source.map(|idx| LANG[idx].0.split('-').next().unwrap());
+    let missing = |id: usize| !langs.iter().any(|(tag, _)| LANG[id].0.starts_with(tag));
+    if let Some(id) = source.filter(|id| missing(*id)) {
+        if let Some((text, _)) = crate::packs::read(&crop, id) {
+            return if text.is_empty() {
+                Err("No words touched. Try sweeping through the middle.")
+            } else {
+                Ok(text)
+            };
+        }
+    }
     let mut best = String::new();
     let mut found = false;
     let mut rank = i32::MIN;
-    for (code, lang) in langs {
+    for (code, lang) in &langs {
         if let Some(want) = requested {
             let exact = code == want;
             let similar = matches!(want, "fr" | "de" | "es" | "en") && code == "en"
@@ -228,10 +304,10 @@ pub fn recognize(crop: Crop, source: Option<usize>) -> Result<String, &'static s
                 continue;
             }
         }
-        if let Ok(engine) = OcrEngine::TryCreateFromLanguage(&lang) {
+        if let Ok(engine) = OcrEngine::TryCreateFromLanguage(lang) {
             found = true;
-            if let Ok(text) = read(&engine, &image, point) {
-                let n = score(&text, &code);
+            if let Ok(text) = read(&engine, &image, &crop.stroke) {
+                let n = score(&text, code);
                 if n > rank || (requested == Some(&code) && !text.is_empty()) {
                     rank = n;
                     best = text;
@@ -243,10 +319,13 @@ pub fn recognize(crop: Crop, source: Option<usize>) -> Result<String, &'static s
         }
     }
     let _ = image.Close();
-    if !found {
+    if source.is_none() {
+        best = crate::packs::supplement(&crop, best, missing);
+    }
+    if !found && best.is_empty() {
         Err("OCR pack missing. Use Alt+T on selected text or install the Windows language pack.")
     } else if best.is_empty() {
-        Err("No text found. Drag a closer box or change the source language.")
+        Err("No words touched. Try another stroke or change the language.")
     } else {
         Ok(best)
     }
