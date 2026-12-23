@@ -163,7 +163,7 @@ fn overlay() {
                 updates: false,
             },
             selecting: false,
-            copy_only: false,
+            action: Action::Translate,
             path: Vec::new(),
             editor: Editor::default(),
             position: POINT { x: 100, y: 100 },
@@ -178,7 +178,7 @@ fn overlay() {
         for turn in 0..2 {
             let crop = sample("Good morning", false);
             let now = Instant::now();
-            app.select(false);
+            app.select(Action::Translate);
             println!("Selection visible {:?}", now.elapsed());
             memory();
             app.hide();
@@ -344,6 +344,45 @@ fn overlay() {
         assert!(!view::showing() && view::field(h, 0).is_null());
         app.command(8);
         assert!(view::showing() && !view::field(h, 1).is_null());
+        // The browser launcher is replaced by a URL recorder in tests.
+        view::set(h, 1, "original");
+        view::set(h, 0, "other phrase");
+        SetFocus(view::field(h, 0));
+        SendMessageW(view::field(h, 0), 177, 6, 12);
+        app.search_card();
+        assert!(!view::showing());
+        app.command(8);
+        view::set(h, 1, "original");
+        view::set(h, 0, "translation");
+        app.search_card();
+        app.action = Action::Search;
+        app.event(Event::Selection("C++ & Rust".into()));
+        app.event(Event::Selection(String::new()));
+        assert!(app.selecting && app.action == Action::Search);
+        app.hide();
+        app.event(Event::Read(Ok("slide\ntext".into())));
+        assert!(!view::showing() && !app.editor.busy);
+        app.command(SEARCH_SCREEN);
+        assert!(app.selecting);
+        app.hide();
+        app.event(Event::Read(Err("No words touched.")));
+        assert!(app.editor.notice.is_some());
+        app.hide();
+        app.event(Event::Cancelled);
+        TEST_SEARCH.with(|v| {
+            assert_eq!(
+                v.borrow().as_slice(),
+                [
+                    "https://www.google.com/search?q=phrase",
+                    "https://www.google.com/search?q=original",
+                    "https://www.google.com/search?q=C%2B%2B%20%26%20Rust",
+                    "https://www.google.com/search?q=slide%20text"
+                ]
+            )
+        });
+        TEST_COPY.with(|v| assert_eq!(*v.borrow(), "Copy 11 • проверка"));
+        app.command(8);
+        assert!(view::showing() && app.action == Action::Translate);
         app.hide();
         tray::notify(h, app.icon, NIM_DELETE, "");
         DestroyIcon(app.icon);
@@ -521,4 +560,13 @@ fn uppercase_headlines() {
         }
         assert_eq!(ocr::recognize(crop, None).as_deref(), Ok(text));
     }
+}
+
+#[test]
+fn google_search_query() {
+    assert_eq!(google_url("  요트 \n  тест &q=1#?%  ").unwrap(),
+        "https://www.google.com/search?q=%EC%9A%94%ED%8A%B8%20%D1%82%D0%B5%D1%81%D1%82%20%26q%3D1%23%3F%25");
+    assert!(google_url(" \t\n").is_err());
+    assert!(google_url(&"a".repeat(501)).is_err());
+    assert!(google_url(&"字".repeat(250)).is_err());
 }

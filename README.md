@@ -13,12 +13,19 @@ Download the Windows x64 **.zip** from the latest release and extract it into a 
 | Alt + Q | Click one word or hold the left mouse button and draw through several words to translate |
 | Alt + C | Copy the original locally and show a brief status near the pointer |
 | Alt + T | Translate the active selection, or open an empty two-way editor |
+| Alt + G | Search Google for highlighted text, or click or sweep over text on screen |
 | Ctrl + C | Copy the translation and close the card |
 | Ctrl + C + C | Hold Ctrl and tap C twice within 320 ms to copy the original and close |
 | Tab | Move between the two text fields |
 | Enter | Translate immediately |
 | Shift + Enter | Insert a line break |
 | Esc | Cancel a stroke or dismiss the card |
+
+### Quick Google search
+
+Highlight a word or phrase and press **Alt + G** to search in your default browser. If the app has no accessible selection, click one word or draw through several words on screen. You can also choose **Search screen with Google** in the tray to start a sweep directly. Press Esc to cancel a sweep.
+
+With the translation card active, **Alt + G** searches the original text. Highlight part of either field first to search just that phrase. The search sends the query to Google and leaves your clipboard unchanged. The URL may appear in browser history.
 
 ### Automatic updates
 
@@ -76,7 +83,7 @@ cargo test --release --locked
 
 The app is written to `target\release\snaplingua.exe`. The script verifies the hashes in `ocr-files.json` and installs the OCR files next to the executable. Without these files, recognition depends on installed Windows OCR packs. The native OCR libraries may require the x64 Microsoft Visual C++ runtime.
 
-For the optional integration tests, use an interactive Windows desktop with English and Russian Windows OCR and fonts for the included scripts. These tests display a temporary overlay and send fixed test phrases to MyMemory. They use generated images, open the real Windows clipboard to test locking, and redirect the final clipboard write to a test buffer to preserve its contents.
+For the optional integration tests, use an interactive Windows desktop with English and Russian Windows OCR and fonts for the included scripts. These tests display a temporary overlay and send fixed test phrases to MyMemory. They use generated images, open the real Windows clipboard to test locking, and redirect the final clipboard write to a test buffer to preserve its contents. Search tests record the requested URL in memory without opening the browser.
 
 ```powershell
 $env:SNAP_TEST_OCR = (Resolve-Path target/release/ocr).Path

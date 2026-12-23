@@ -52,7 +52,7 @@ fn hint(text: &str) -> &'static str {
     }
 }
 
-fn encode(input: &str) -> String {
+pub(crate) fn encode(input: &str) -> String {
     let mut s = String::new();
     for b in input.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {

@@ -44,6 +44,65 @@ const UPDATE_CHECK: usize = 5;
 const UPDATE_POLL: usize = 6;
 const DAY_MS: u32 = 24 * 60 * 60 * 1000;
 const UNICODE: u32 = 13;
+const GOOGLE: usize = 11;
+const SEARCH_SCREEN: usize = 12;
+const HOTKEYS: [(usize, char); 4] = [(1, 'Q'), (2, 'C'), (3, 'T'), (GOOGLE, 'G')];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Translate,
+    Copy,
+    Search,
+}
+
+fn google_url(text: &str) -> Result<String, &'static str> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("No text found");
+    }
+    // The accessibility reader returns at most 501 UTF-16 units per range.
+    // Reject a capped result instead of quietly searching a partial phrase.
+    if text.encode_utf16().count() > 500 {
+        return Err("Select less text");
+    }
+    let query = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let url = format!(
+        "https://www.google.com/search?q={}",
+        translate::encode(&query)
+    );
+    if url.len() > 2000 {
+        return Err("Select less text");
+    }
+    Ok(url)
+}
+
+#[cfg(not(test))]
+fn open_search(url: &str) -> bool {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let result = ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide(url).as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        );
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        result as isize > 32
+    }
+}
+
+#[cfg(test)]
+thread_local! {static TEST_SEARCH:std::cell::RefCell<Vec<String>>=const{std::cell::RefCell::new(Vec::new())};}
+#[cfg(test)]
+fn open_search(url: &str) -> bool {
+    TEST_SEARCH.with(|v| v.borrow_mut().push(url.to_owned()));
+    true
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -180,6 +239,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
 }
 
 enum Event {
+    Cancelled,
     Selection(String),
     Read(Result<String, &'static str>),
     Translated(Result<(Translation, usize), &'static str>),
@@ -228,7 +288,7 @@ struct App {
     icon: HICON,
     settings: Settings,
     selecting: bool,
-    copy_only: bool,
+    action: Action,
     path: Vec<POINT>,
     editor: Editor,
     position: POINT,
@@ -268,10 +328,10 @@ impl App {
         self.selecting = false;
         view::scene(Scene::None);
     }
-    unsafe fn select(&mut self, copy_only: bool) {
+    unsafe fn select(&mut self, action: Action) {
         self.hide();
         self.selecting = true;
-        self.copy_only = copy_only;
+        self.action = action;
         view::scene(Scene::Select(Vec::new()));
         SetWindowRgn(self.h, null_mut(), 0);
         SetLayeredWindowAttributes(self.h, 0, 90, LWA_ALPHA);
@@ -411,11 +471,13 @@ impl App {
         redraw(self.h);
     }
     unsafe fn error(&mut self, msg: &str) {
-        if self.copy_only {
+        if self.action != Action::Translate {
             let label = if msg.starts_with("No ") {
                 "No text found"
             } else if msg.starts_with("OCR pack") {
                 "Missing OCR pack"
+            } else if self.action == Action::Search {
+                "Search failed"
             } else {
                 "Copy failed"
             };
@@ -464,9 +526,8 @@ impl App {
         let path = std::mem::take(&mut self.path);
         self.hide();
         let crop = ocr::capture(&path);
-        // Alt+C finishes independently of focus. Showing an active window
-        // here could cancel this request on a queued WM_ACTIVATE/BLUR.
-        if !self.copy_only {
+        // Copy and search run independently of focus, without an editor.
+        if self.action == Action::Translate {
             self.show("Reading text…");
         }
         match crop {
@@ -484,7 +545,7 @@ impl App {
     }
     unsafe fn translate(&mut self) {
         KillTimer(self.h, TYPING);
-        if self.copy_only || !view::showing() {
+        if !view::showing() {
             return;
         }
         let input = self.editor.input;
@@ -539,12 +600,48 @@ impl App {
             SetTimer(self.h, TYPING, 450, None);
         }
     }
+    unsafe fn search_card(&mut self) {
+        let query = ocr::edit_selection(self.h)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| view::value(self.h, self.editor.input));
+        if query.trim().is_empty() {
+            self.select(Action::Search)
+        } else {
+            self.search(&query)
+        }
+    }
+
+    unsafe fn search(&mut self, text: &str) {
+        let message = match google_url(text) {
+            Ok(url) if open_search(&url) => {
+                self.hide();
+                return;
+            }
+            Ok(_) => "Browser unavailable",
+            Err(e) => e,
+        };
+        if view::showing() {
+            self.status(message);
+        } else {
+            self.notice(message, true);
+        }
+    }
+
     unsafe fn event(&mut self, ev: Event) {
         let from_selection = matches!(&ev, Event::Selection(_));
         match ev {
-            Event::Selection(text) if text.is_empty() => self.blank(),
+            Event::Cancelled => self.hide(),
+            Event::Selection(text) if text.trim().is_empty() => {
+                if self.action == Action::Search {
+                    self.select(Action::Search)
+                } else {
+                    self.blank()
+                }
+            }
             Event::Selection(text) | Event::Read(Ok(text)) if !text.is_empty() => {
-                if self.copy_only {
+                if self.action == Action::Search {
+                    self.search(&text);
+                } else if self.action == Action::Copy {
                     self.deliver(text, Instant::now(), false);
                 } else {
                     if !view::showing() {
@@ -582,25 +679,34 @@ impl App {
     }
     unsafe fn command(&mut self, id: usize) {
         match id {
-            1 | 2 => self.select(id == 2),
-            3 | 4 | 8 => {
+            1 => self.select(Action::Translate),
+            2 => self.select(Action::Copy),
+            SEARCH_SCREEN => self.select(Action::Search),
+            GOOGLE if view::showing() && GetForegroundWindow() == self.h => {
+                self.search_card();
+            }
+            3 | 4 | 8 | GOOGLE => {
                 self.hide();
                 self.start = Instant::now();
-                self.copy_only = false;
+                self.action = if id == GOOGLE {
+                    Action::Search
+                } else {
+                    Action::Translate
+                };
                 self.position = cursor();
                 if id == 8 {
                     self.blank();
-                } else if id == 3 {
+                } else if id == 3 || id == GOOGLE {
                     let active = GetForegroundWindow() as usize;
                     let point = self.position;
                     self.work(move |_| {
                         let _ap = ocr::Apartment::open();
                         let text = ocr::selected(active as HWND, point).unwrap_or_default();
-                        Event::Selection(if GetForegroundWindow() as usize == active {
-                            text
+                        if GetForegroundWindow() as usize != active {
+                            Event::Cancelled
                         } else {
-                            String::new()
-                        })
+                            Event::Selection(text)
+                        }
                     });
                 } else {
                     self.event(Event::Read(clipboard().ok_or("Clipboard has no text.")))
@@ -688,7 +794,7 @@ impl App {
             self.hide();
             return;
         }
-        if !self.copy_only && ((39..72).contains(&y) || (147..180).contains(&y)) {
+        if (39..72).contains(&y) || (147..180).contains(&y) {
             let index = usize::from(y >= 100);
             let source = index == self.editor.input;
             let has = self.editor.has_input;
@@ -808,7 +914,6 @@ impl App {
                 WM_RBUTTONDOWN if msg.hwnd == self.h => self.hide(),
                 EDITED
                     if view::showing()
-                        && !self.copy_only
                         && msg.wParam < 2
                         && view::field(self.h, msg.wParam) == msg.lParam as HWND =>
                 {
@@ -839,9 +944,7 @@ impl App {
                 {
                     self.translate()
                 }
-                WM_KEYDOWN
-                    if view::showing() && msg.wParam == VK_TAB as usize && !self.copy_only =>
-                {
+                WM_KEYDOWN if view::showing() && msg.wParam == VK_TAB as usize => {
                     SetFocus(view::field(
                         self.h,
                         usize::from(GetFocus() == view::field(self.h, 0)),
@@ -867,7 +970,7 @@ impl App {
                     self.capture();
                 }
                 WM_LBUTTONUP if msg.hwnd == self.h && view::showing() => self.action(msg.lParam),
-                BLUR if (!self.copy_only || self.selecting)
+                BLUR if (view::showing() || self.selecting)
                     && GetForegroundWindow() != self.h
                     && IsWindowVisible(self.h) != 0 =>
                 {
@@ -991,15 +1094,15 @@ fn main() {
         }
         let icon = view::icon();
         let mut unavailable = Vec::new();
-        for (i, key) in ['Q', 'C', 'T'].iter().enumerate() {
-            if RegisterHotKey(h, i as i32 + 1, MOD_ALT | MOD_NOREPEAT, *key as u32) == 0 {
+        for (id, key) in HOTKEYS {
+            if RegisterHotKey(h, id as i32, MOD_ALT | MOD_NOREPEAT, key as u32) == 0 {
                 unavailable.push(format!("Alt+{key}"))
             }
         }
         let info = if updated && unavailable.is_empty() {
             format!("Updated to SnapLingua v{}.", update::VERSION)
         } else if unavailable.is_empty() {
-            "Alt+Q to translate, Alt+C to copy. Translation sends text to MyMemory. Click the tray icon for settings.".into()
+            "Alt+Q translates with MyMemory. Alt+C copies locally. Alt+G searches Google. Click the tray icon for settings.".into()
         } else {
             format!(
                 "Shortcut unavailable: {}. Click the tray icon for options.",
@@ -1021,7 +1124,7 @@ fn main() {
             icon,
             settings: Settings::load(),
             selecting: false,
-            copy_only: false,
+            action: Action::Translate,
             path: Vec::new(),
             editor: Editor::default(),
             position: zeroed(),
@@ -1033,8 +1136,8 @@ fn main() {
         }
         .run();
         tray::notify(h, icon, NIM_DELETE, "");
-        for i in 1..=3 {
-            UnregisterHotKey(h, i);
+        for (id, _) in HOTKEYS {
+            UnregisterHotKey(h, id as i32);
         }
         DestroyIcon(icon);
         DestroyWindow(h);

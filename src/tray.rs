@@ -139,6 +139,7 @@ pub unsafe fn menu(hwnd: HWND, s: Settings) -> usize {
     let m = CreatePopupMenu();
     item(m, 1, "Translate screen\tAlt+Q", 0);
     item(m, 2, "Copy from screen\tAlt+C", 0);
+    item(m, SEARCH_SCREEN, "Search screen with Google\tAlt+G", 0);
     item(m, 4, "Translate clipboard", 0);
     item(m, 8, "Type to translate\tAlt+T", 0);
     item(m, 0, "", MF_SEPARATOR);
@@ -193,5 +194,5 @@ pub unsafe fn menu(hwnd: HWND, s: Settings) -> usize {
     id
 }
 pub unsafe fn help(hwnd: HWND) {
-    MessageBoxW(hwnd,wide("Alt+Q   Click a word or sweep across words to translate.\nAlt+C   Sweep to copy locally.\nAlt+T   Translate the active selection or open the editor.\n\nType in either field. Both detect the language. Your primary language translates into your second language. Other input translates into your primary language. Choose both in the tray. Click a language label to override this card. Enter translates immediately.\n\nCtrl+C   Copy translation and close.\nCtrl+C+C   Hold Ctrl and tap C twice for the original.\nEsc   Dismiss.\n\nUpdates come from GitHub. When automatic updates are on, SnapLingua checks at startup and daily. It restarts after the overlay closes.\n\nText is sent to MyMemory after a typing pause (500 UTF-8 bytes per request). Avoid confidential text. Images stay local. You can clear the memory cache from the tray.").as_ptr(),wide("SnapLingua  •  Help and privacy").as_ptr(),MB_OK|MB_ICONINFORMATION);
+    MessageBoxW(hwnd,wide("Alt+Q   Click a word or sweep across words to translate.\nAlt+C   Sweep to copy locally.\nAlt+T   Translate the active selection or open the editor.\nAlt+G   Search Google for highlighted text, or sweep across words. In a card, highlight a phrase or search the original.\n\nType in either field. Both detect the language. Your primary language translates into your second language. Other input translates into your primary language. Choose both in the tray. Click a language label to override this card. Enter translates immediately.\n\nCtrl+C   Copy translation and close.\nCtrl+C+C   Hold Ctrl and tap C twice for the original.\nEsc   Dismiss.\n\nUpdates come from GitHub. When automatic updates are on, SnapLingua checks at startup and daily. It restarts after the overlay closes.\n\nGoogle searches send the query to Google in your default browser. Translation sends text to MyMemory after a typing pause (500 UTF-8 bytes per request). Avoid confidential text. Images stay local. You can clear the memory cache from the tray.").as_ptr(),wide("SnapLingua  •  Help and privacy").as_ptr(),MB_OK|MB_ICONINFORMATION);
 }

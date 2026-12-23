@@ -32,7 +32,7 @@ impl Drop for Apartment {
 // Standard Edit controls (including WinForms) sometimes expose only a
 // ValuePattern through UI Automation. Inspect the focused control's actual
 // selection, with short timeouts and no synthesized Ctrl+C or clipboard reads.
-unsafe fn edit_selection(active: HWND) -> Option<String> {
+pub(crate) unsafe fn edit_selection(active: HWND) -> Option<String> {
     let mut gui: GUITHREADINFO = std::mem::zeroed();
     gui.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
     let tid = GetWindowThreadProcessId(active, null_mut());
