@@ -161,9 +161,11 @@ fn overlay() {
                 to: 1,
                 second: 0,
                 updates: false,
+                target: Target::Google,
             },
             selecting: false,
             action: Action::Translate,
+            press: None,
             path: Vec::new(),
             editor: Editor::default(),
             position: POINT { x: 100, y: 100 },
@@ -349,15 +351,50 @@ fn overlay() {
         view::set(h, 0, "other phrase");
         SetFocus(view::field(h, 0));
         SendMessageW(view::field(h, 0), 177, 6, 12);
-        app.search_card();
+        app.search_or_select(&app.card_query());
         assert!(!view::showing());
         app.command(8);
         view::set(h, 1, "original");
         view::set(h, 0, "translation");
-        app.search_card();
+        app.search_or_select(&app.card_query());
         app.action = Action::Search;
-        app.event(Event::Selection("C++ & Rust".into()));
-        app.event(Event::Selection(String::new()));
+        app.press = Some(Press::new(GetForegroundWindow(), None));
+        app.event(Event::SearchText("C++ & Rust".into()));
+        TEST_SEARCH.with(|v| assert_eq!(v.borrow().len(), 2));
+        let center = POINT { x: 350, y: 350 };
+        app.update_search(false, center);
+        let hold = |app: &mut App, text: &str| {
+            let mut held = Press::new(GetForegroundWindow(), Some(text.into()));
+            held.started -= std::time::Duration::from_secs(2);
+            app.press = Some(held);
+            app.update_search(true, center);
+            let wheel = app.press.as_ref().unwrap().wheel.as_ref().unwrap();
+            assert_eq!(wheel.selected, app.settings.target);
+        };
+        hold(&mut app, "cancelled");
+        app.update_search(true, POINT { x: 350, y: 500 });
+        assert_eq!(
+            app.press.as_ref().unwrap().wheel.as_ref().unwrap().selected,
+            Target::ChatGPT
+        );
+        app.cancel_press();
+        assert_eq!(app.settings.target, Target::Google);
+        hold(&mut app, "selected text");
+        app.update_search(true, POINT { x: 500, y: 350 });
+        assert_eq!(
+            app.press.as_ref().unwrap().wheel.as_ref().unwrap().selected,
+            Target::YouTube
+        );
+        TEST_SEARCH.with(|v| assert_eq!(v.borrow().len(), 3));
+        assert_eq!(app.settings.target, Target::Google);
+        app.update_search(false, POINT { x: 200, y: 350 });
+        assert!(app.press.is_none());
+        assert_eq!(app.settings.target, Target::Claude);
+        assert_eq!(Settings::load().target, Target::Claude);
+        hold(&mut app, "");
+        app.update_search(false, POINT { x: 500, y: 350 });
+        assert_eq!(Settings::load().target, Target::YouTube);
+        std::fs::remove_file(tray::path().unwrap()).unwrap();
         assert!(app.selecting && app.action == Action::Search);
         app.hide();
         app.event(Event::Read(Ok("slide\ntext".into())));
@@ -376,7 +413,8 @@ fn overlay() {
                     "https://www.google.com/search?q=phrase",
                     "https://www.google.com/search?q=original",
                     "https://www.google.com/search?q=C%2B%2B%20%26%20Rust",
-                    "https://www.google.com/search?q=slide%20text"
+                    "https://claude.ai/new?q=selected%20text",
+                    "https://www.youtube.com/results?search_query=slide%20text"
                 ]
             )
         });
@@ -564,9 +602,9 @@ fn uppercase_headlines() {
 
 #[test]
 fn google_search_query() {
-    assert_eq!(google_url("  요트 \n  тест &q=1#?%  ").unwrap(),
+    assert_eq!(Target::Google.url("  요트 \n  тест &q=1#?%  ").unwrap(),
         "https://www.google.com/search?q=%EC%9A%94%ED%8A%B8%20%D1%82%D0%B5%D1%81%D1%82%20%26q%3D1%23%3F%25");
-    assert!(google_url(" \t\n").is_err());
-    assert!(google_url(&"a".repeat(501)).is_err());
-    assert!(google_url(&"字".repeat(250)).is_err());
+    assert!(Target::Google.url(" \t\n").is_err());
+    assert!(Target::Google.url(&"a".repeat(501)).is_err());
+    assert!(Target::Google.url(&"字".repeat(250)).is_err());
 }

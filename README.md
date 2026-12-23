@@ -13,7 +13,8 @@ Download the Windows x64 **.zip** from the latest release and extract it into a 
 | Alt + Q | Click one word or hold the left mouse button and draw through several words to translate |
 | Alt + C | Copy the original locally and show a brief status near the pointer |
 | Alt + T | Translate the active selection, or open an empty two-way editor |
-| Alt + G | Search Google for highlighted text, or click or sweep over text on screen |
+| Alt + G | Search highlighted text or sweep across words using your saved destination |
+| Hold Alt + G for 2 seconds | Choose Google, YouTube, ChatGPT or Claude and save that choice |
 | Ctrl + C | Copy the translation and close the card |
 | Ctrl + C + C | Hold Ctrl and tap C twice within 320 ms to copy the original and close |
 | Tab | Move between the two text fields |
@@ -21,11 +22,17 @@ Download the Windows x64 **.zip** from the latest release and extract it into a 
 | Shift + Enter | Insert a line break |
 | Esc | Cancel a stroke or dismiss the card |
 
-### Quick Google search
+### Quick search
 
-Highlight a word or phrase and press **Alt + G** to search in your default browser. If the app has no accessible selection, click one word or draw through several words on screen. You can also choose **Search screen with Google** in the tray to start a sweep directly. Press Esc to cancel a sweep.
+Highlight a phrase and tap **Alt + G** to search in your default browser. Google is the starting destination. If there is no accessible selection, click one word or sweep across several on screen. With the translation card open, Alt + G uses the original text unless you highlight part of either field.
 
-With the translation card active, **Alt + G** searches the original text. Highlight part of either field first to search just that phrase. The search sends the query to Google and leaves your clipboard unchanged. The URL may appear in browser history.
+Hold **Alt + G for two seconds** and keep holding. A wheel appears around the pointer with your current destination highlighted.
+
+![Search wheel with Google above, YouTube on the right, ChatGPT below and Claude on the left](docs/search-wheel.png)
+
+Move toward the service you want. **Release either key** to confirm and search. SnapLingua saves the choice for future searches, including after a restart. Press Esc before releasing to cancel. You can also change the default in **Search destination** in the tray without starting a search.
+
+Your browser opens the chosen service with your text in the URL. Google and YouTube use their search pages. ChatGPT and Claude receive the text as a prompt. An AI site may ask you to sign in or confirm the prompt, or it may submit the prompt immediately. Avoid sensitive text. The URL may appear in browser history. Search leaves your clipboard unchanged.
 
 ### Automatic updates
 
@@ -65,7 +72,7 @@ Alt + T checks the focused control and its containing document for selected text
 
 Images stay on the computer. Alt + C works offline. Translation sends selected or typed text and the language pair to [MyMemory](https://mymemory.translated.net/doc/spec.php) over HTTPS. Avoid confidential material. The service limits each request to 500 UTF-8 bytes and applies [daily usage limits](https://mymemory.translated.net/doc/usagelimits.php).
 
-The app keeps up to 96 translations in memory. Results can be reused for 15 minutes. Expired entries are removed on subsequent lookups. Choose **Clear translation cache** in the tray or exit to clear them. Language and update preferences are saved, in `%LOCALAPPDATA%\SnapLingua\languages.txt`.
+The app keeps up to 96 translations in memory. Results can be reused for 15 minutes. Expired entries are removed on subsequent lookups. Choose **Clear translation cache** in the tray or exit to clear them. Language, search and update preferences are saved in `%LOCALAPPDATA%\SnapLingua\languages.txt`.
 
 Alt + C retries for up to 700 ms when another app has the clipboard open. A mint **Copied** label rises and fades near the pointer after a successful write. A red label indicates an error, such as a busy clipboard or no text found. Repeat the sweep to try again.
 

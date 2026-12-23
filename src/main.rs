@@ -2,6 +2,7 @@
 mod http;
 mod ocr;
 mod packs;
+mod search;
 mod stroke;
 #[cfg(test)]
 mod tests;
@@ -9,6 +10,8 @@ mod translate;
 mod tray;
 mod update;
 mod view;
+mod wheel;
+use search::{Intent, Press, Target};
 use std::{
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
@@ -44,36 +47,16 @@ const UPDATE_CHECK: usize = 5;
 const UPDATE_POLL: usize = 6;
 const DAY_MS: u32 = 24 * 60 * 60 * 1000;
 const UNICODE: u32 = 13;
-const GOOGLE: usize = 11;
+const SEARCH: usize = 11;
+const SEARCH_TIMER: usize = 7;
 const SEARCH_SCREEN: usize = 12;
-const HOTKEYS: [(usize, char); 4] = [(1, 'Q'), (2, 'C'), (3, 'T'), (GOOGLE, 'G')];
+const HOTKEYS: [(usize, char); 4] = [(1, 'Q'), (2, 'C'), (3, 'T'), (SEARCH, 'G')];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Translate,
     Copy,
     Search,
-}
-
-fn google_url(text: &str) -> Result<String, &'static str> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Err("No text found");
-    }
-    // The accessibility reader returns at most 501 UTF-16 units per range.
-    // Reject a capped result instead of quietly searching a partial phrase.
-    if text.encode_utf16().count() > 500 {
-        return Err("Select less text");
-    }
-    let query = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let url = format!(
-        "https://www.google.com/search?q={}",
-        translate::encode(&query)
-    );
-    if url.len() > 2000 {
-        return Err("Select less text");
-    }
-    Ok(url)
 }
 
 #[cfg(not(test))]
@@ -241,6 +224,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
 enum Event {
     Cancelled,
     Selection(String),
+    SearchText(String),
     Read(Result<String, &'static str>),
     Translated(Result<(Translation, usize), &'static str>),
 }
@@ -289,6 +273,7 @@ struct App {
     settings: Settings,
     selecting: bool,
     action: Action,
+    press: Option<Press>,
     path: Vec<POINT>,
     editor: Editor,
     position: POINT,
@@ -299,7 +284,12 @@ struct App {
     rx: mpsc::Receiver<(usize, Event)>,
 }
 impl App {
+    unsafe fn cancel_press(&mut self) {
+        KillTimer(self.h, SEARCH_TIMER);
+        self.press = None;
+    }
     unsafe fn hide(&mut self) {
+        self.cancel_press();
         self.request = self.request.wrapping_add(1);
         self.path.clear();
         KillTimer(self.h, TYPING);
@@ -499,6 +489,7 @@ impl App {
     unsafe fn work(&mut self, f: impl FnOnce(Settings) -> Event + Send + 'static) {
         if self.active.fetch_add(1, Ordering::Relaxed) >= 3 {
             self.active.fetch_sub(1, Ordering::Relaxed);
+            self.cancel_press();
             self.error("Still busy. Please try again in a moment.");
             return;
         }
@@ -600,19 +591,127 @@ impl App {
             SetTimer(self.h, TYPING, 450, None);
         }
     }
-    unsafe fn search_card(&mut self) {
-        let query = ocr::edit_selection(self.h)
+    unsafe fn set_target(&mut self, target: Target) {
+        if self.settings.target == target {
+            return;
+        }
+        self.settings.target = target;
+        if self.settings.save().is_err() {
+            tray::notify(
+                self.h,
+                self.icon,
+                NIM_MODIFY,
+                "Could not save the destination. This choice will last until exit.",
+            );
+        }
+    }
+
+    unsafe fn card_query(&self) -> String {
+        ocr::edit_selection(self.h)
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| view::value(self.h, self.editor.input));
+            .unwrap_or_else(|| view::value(self.h, self.editor.input))
+    }
+
+    unsafe fn start_search(&mut self) {
+        if self.press.is_some() {
+            return;
+        }
+        let card = view::showing() && GetForegroundWindow() == self.h;
+        let query = if card {
+            Some(self.card_query())
+        } else {
+            let in_sweep = self.selecting;
+            self.hide();
+            self.action = Action::Search;
+            self.position = cursor();
+            in_sweep.then(String::new)
+        };
+        let window = GetForegroundWindow();
+        let read = query.is_none();
+        self.press = Some(Press::new(window, query));
+        if SetTimer(self.h, SEARCH_TIMER, 16, None) == 0 {
+            self.cancel_press();
+            self.error("Could not start search.");
+            return;
+        }
+        if read {
+            self.read_selection(window, true);
+        }
+    }
+
+    unsafe fn read_selection(&mut self, window: HWND, search: bool) {
+        let active = window as usize;
+        let point = self.position;
+        self.work(move |_| {
+            let _ap = ocr::Apartment::open();
+            let text = ocr::selected(active as HWND, point).unwrap_or_default();
+            if GetForegroundWindow() as usize != active {
+                Event::Cancelled
+            } else if search {
+                Event::SearchText(text)
+            } else {
+                Event::Selection(text)
+            }
+        });
+    }
+
+    unsafe fn poll_search(&mut self) {
+        let Some(press) = self.press.as_mut() else {
+            return;
+        };
+        if GetForegroundWindow() != press.window || GetAsyncKeyState(VK_ESCAPE as i32) < 0 {
+            self.cancel_press();
+            return;
+        }
+        let held = GetAsyncKeyState(VK_MENU as i32) < 0 && GetAsyncKeyState(VK_G as i32) < 0;
+        self.update_search(held, cursor());
+    }
+
+    unsafe fn update_search(&mut self, held: bool, point: POINT) {
+        let Some(press) = self.press.as_mut() else {
+            return;
+        };
+        let Some(intent) = press.poll(press.started.elapsed(), held) else {
+            return;
+        };
+        let mut target = self.settings.target;
+        if intent == Intent::Wheel && press.wheel.is_none() {
+            press.wheel = wheel::Wheel::open(point, target);
+            if press.wheel.is_none() {
+                self.cancel_press();
+                self.error("Could not open search wheel.");
+            }
+            return;
+        }
+        if let Some(wheel) = press.wheel.as_mut() {
+            // Sample the release position too, even if the last movement
+            // happened between timer ticks.
+            if !wheel.point(point) {
+                self.cancel_press();
+                self.error("Could not display search wheel.");
+                return;
+            }
+            if intent != Intent::Confirm {
+                return;
+            }
+            target = wheel.selected;
+        }
+        let query = press.query.take().unwrap_or_default();
+        self.cancel_press();
+        self.set_target(target);
+        self.search_or_select(&query);
+    }
+
+    unsafe fn search_or_select(&mut self, query: &str) {
         if query.trim().is_empty() {
             self.select(Action::Search)
         } else {
-            self.search(&query)
+            self.search(query)
         }
     }
 
     unsafe fn search(&mut self, text: &str) {
-        let message = match google_url(text) {
+        let message = match self.settings.target.url(text) {
             Ok(url) if open_search(&url) => {
                 self.hide();
                 return;
@@ -631,13 +730,12 @@ impl App {
         let from_selection = matches!(&ev, Event::Selection(_));
         match ev {
             Event::Cancelled => self.hide(),
-            Event::Selection(text) if text.trim().is_empty() => {
-                if self.action == Action::Search {
-                    self.select(Action::Search)
-                } else {
-                    self.blank()
+            Event::SearchText(text) => {
+                if let Some(press) = self.press.as_mut() {
+                    press.query = Some(text);
                 }
             }
+            Event::Selection(text) if text.trim().is_empty() => self.blank(),
             Event::Selection(text) | Event::Read(Ok(text)) if !text.is_empty() => {
                 if self.action == Action::Search {
                     self.search(&text);
@@ -682,32 +780,16 @@ impl App {
             1 => self.select(Action::Translate),
             2 => self.select(Action::Copy),
             SEARCH_SCREEN => self.select(Action::Search),
-            GOOGLE if view::showing() && GetForegroundWindow() == self.h => {
-                self.search_card();
-            }
-            3 | 4 | 8 | GOOGLE => {
+            SEARCH => self.start_search(),
+            3 | 4 | 8 => {
                 self.hide();
                 self.start = Instant::now();
-                self.action = if id == GOOGLE {
-                    Action::Search
-                } else {
-                    Action::Translate
-                };
+                self.action = Action::Translate;
                 self.position = cursor();
                 if id == 8 {
                     self.blank();
-                } else if id == 3 || id == GOOGLE {
-                    let active = GetForegroundWindow() as usize;
-                    let point = self.position;
-                    self.work(move |_| {
-                        let _ap = ocr::Apartment::open();
-                        let text = ocr::selected(active as HWND, point).unwrap_or_default();
-                        if GetForegroundWindow() as usize != active {
-                            Event::Cancelled
-                        } else {
-                            Event::Selection(text)
-                        }
-                    });
+                } else if id == 3 {
+                    self.read_selection(GetForegroundWindow(), false);
                 } else {
                     self.event(Event::Read(clipboard().ok_or("Clipboard has no text.")))
                 }
@@ -897,7 +979,8 @@ impl App {
                     SetTimer(self.h, UPDATE_POLL, 1000, None);
                 }
                 WM_TIMER if msg.wParam == UPDATE_POLL => {
-                    let idle = IsWindowVisible(self.h) == 0
+                    let idle = self.press.is_none()
+                        && IsWindowVisible(self.h) == 0
                         && !self.selecting
                         && self.editor.retry.is_none()
                         && self.active.load(Ordering::Relaxed) == 0
@@ -919,6 +1002,7 @@ impl App {
                 {
                     self.changed(msg.wParam, false)
                 }
+                WM_TIMER if msg.wParam == SEARCH_TIMER => self.poll_search(),
                 WM_TIMER if msg.wParam == COPY_RETRY => self.retry_copy(),
                 WM_TIMER if msg.wParam == FADE => self.animate_notice(),
                 WM_TIMER if msg.wParam == TYPING => self.translate(),
@@ -1013,7 +1097,13 @@ impl App {
                                 },
                             );
                         }
-                        _ => self.command(id),
+                        _ => {
+                            if let Some(target) = tray::target_for_id(id) {
+                                self.set_target(target)
+                            } else {
+                                self.command(id)
+                            }
+                        }
                     }
                 }
                 DONE => {
@@ -1102,7 +1192,7 @@ fn main() {
         let info = if updated && unavailable.is_empty() {
             format!("Updated to SnapLingua v{}.", update::VERSION)
         } else if unavailable.is_empty() {
-            "Alt+Q translates with MyMemory. Alt+C copies locally. Alt+G searches Google. Click the tray icon for settings.".into()
+            "Alt+Q translates with MyMemory. Alt+C copies locally. Hold Alt+G to choose where to search. Click the tray icon for settings.".into()
         } else {
             format!(
                 "Shortcut unavailable: {}. Click the tray icon for options.",
@@ -1125,6 +1215,7 @@ fn main() {
             settings: Settings::load(),
             selecting: false,
             action: Action::Translate,
+            press: None,
             path: Vec::new(),
             editor: Editor::default(),
             position: zeroed(),

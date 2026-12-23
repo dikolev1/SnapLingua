@@ -7,7 +7,17 @@ pub struct Settings {
     pub to: usize,
     pub second: usize,
     pub updates: bool,
+    pub target: Target,
 }
+#[cfg(test)]
+pub(crate) fn path() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join(format!(
+        "SnapLingua-settings-{}-{:?}.txt",
+        std::process::id(),
+        std::thread::current().id()
+    )))
+}
+#[cfg(not(test))]
 fn path() -> Option<PathBuf> {
     Some(
         PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
@@ -38,6 +48,7 @@ impl Settings {
             to,
             second,
             updates: vals.next() != Some("manual"),
+            target: Target::parse(vals.next().unwrap_or_default()),
         }
     }
     pub fn choose(&mut self, id: usize) {
@@ -60,19 +71,20 @@ impl Settings {
             _ => {}
         }
     }
+    pub fn serialize(self) -> String {
+        format!(
+            "{} {} {} {} {}",
+            self.from.map(|i| LANG[i].0).unwrap_or("auto"),
+            LANG[self.to].0,
+            LANG[self.second].0,
+            if self.updates { "auto" } else { "manual" },
+            self.target.name()
+        )
+    }
     pub fn save(self) -> std::io::Result<()> {
         let p = path().ok_or_else(|| std::io::Error::other("No local directory"))?;
         std::fs::create_dir_all(p.parent().unwrap())?;
-        std::fs::write(
-            p,
-            format!(
-                "{} {} {} {}",
-                self.from.map(|i| LANG[i].0).unwrap_or("auto"),
-                LANG[self.to].0,
-                LANG[self.second].0,
-                if self.updates { "auto" } else { "manual" }
-            ),
-        )
+        std::fs::write(p, self.serialize())
     }
 }
 
@@ -135,11 +147,40 @@ unsafe fn languages(
         MF_POPUP,
     );
 }
+const FIRST_TARGET: usize = 400;
+pub fn target_for_id(id: usize) -> Option<Target> {
+    Target::ALL.get(id.checked_sub(FIRST_TARGET)?).copied()
+}
+
+unsafe fn destinations(current: Target) -> HMENU {
+    let m = CreatePopupMenu();
+    for (i, target) in Target::ALL.into_iter().enumerate() {
+        item(
+            m,
+            FIRST_TARGET + i,
+            target.name(),
+            if current == target { MF_CHECKED } else { 0 },
+        );
+    }
+    m
+}
+
 pub unsafe fn menu(hwnd: HWND, s: Settings) -> usize {
     let m = CreatePopupMenu();
     item(m, 1, "Translate screen\tAlt+Q", 0);
     item(m, 2, "Copy from screen\tAlt+C", 0);
-    item(m, SEARCH_SCREEN, "Search screen with Google\tAlt+G", 0);
+    item(
+        m,
+        SEARCH_SCREEN,
+        &format!("Search with {}\tAlt+G", s.target.name()),
+        0,
+    );
+    item(
+        m,
+        destinations(s.target) as usize,
+        "Search destination\tHold Alt+G",
+        MF_POPUP,
+    );
     item(m, 4, "Translate clipboard", 0);
     item(m, 8, "Type to translate\tAlt+T", 0);
     item(m, 0, "", MF_SEPARATOR);
@@ -178,6 +219,9 @@ pub unsafe fn menu(hwnd: HWND, s: Settings) -> usize {
     item(m, 0, "Online translation via MyMemory", MF_GRAYED);
     item(m, 6, "Help and privacy", 0);
     item(m, 7, "Exit SnapLingua", 0);
+    popup(hwnd, m)
+}
+unsafe fn popup(hwnd: HWND, m: HMENU) -> usize {
     let p = cursor();
     SetForegroundWindow(hwnd);
     let id = TrackPopupMenu(
@@ -194,5 +238,56 @@ pub unsafe fn menu(hwnd: HWND, s: Settings) -> usize {
     id
 }
 pub unsafe fn help(hwnd: HWND) {
-    MessageBoxW(hwnd,wide("Alt+Q   Click a word or sweep across words to translate.\nAlt+C   Sweep to copy locally.\nAlt+T   Translate the active selection or open the editor.\nAlt+G   Search Google for highlighted text, or sweep across words. In a card, highlight a phrase or search the original.\n\nType in either field. Both detect the language. Your primary language translates into your second language. Other input translates into your primary language. Choose both in the tray. Click a language label to override this card. Enter translates immediately.\n\nCtrl+C   Copy translation and close.\nCtrl+C+C   Hold Ctrl and tap C twice for the original.\nEsc   Dismiss.\n\nUpdates come from GitHub. When automatic updates are on, SnapLingua checks at startup and daily. It restarts after the overlay closes.\n\nGoogle searches send the query to Google in your default browser. Translation sends text to MyMemory after a typing pause (500 UTF-8 bytes per request). Avoid confidential text. Images stay local. You can clear the memory cache from the tray.").as_ptr(),wide("SnapLingua  •  Help and privacy").as_ptr(),MB_OK|MB_ICONINFORMATION);
+    MessageBoxW(hwnd,wide("Alt+Q   Click a word or sweep across words to translate.\nAlt+C   Sweep to copy locally.\nAlt+T   Translate the active selection or open the editor.\nAlt+G   Search highlighted text or sweep across words. In a card, highlight a phrase or search the original.\nHold Alt+G for 2 seconds. Move toward a service on the wheel, then release to search and save your choice. Esc cancels.\n\nType in either field. Both detect the language. Your primary language translates into your second language. Other input translates into your primary language. Choose both in the tray. Click a language label to override this card. Enter translates immediately.\n\nCtrl+C   Copy translation and close.\nCtrl+C+C   Hold Ctrl and tap C twice for the original.\nEsc   Dismiss.\n\nUpdates come from GitHub. When automatic updates are on, SnapLingua checks at startup and daily. It restarts after the overlay closes.\n\nSearch opens the chosen service in your browser with the selected text. AI sites may submit it immediately. Translation sends text to MyMemory after a typing pause (500 UTF-8 bytes per request). Avoid confidential text. Images stay local. You can clear the memory cache from the tray.").as_ptr(),wide("SnapLingua  •  Help and privacy").as_ptr(),MB_OK|MB_ICONINFORMATION);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn targets_and_preferences() {
+        assert_eq!(Settings::parse("auto ru en auto").target, Target::Google);
+        assert_eq!(
+            Settings::parse("auto ru en manual unknown").target,
+            Target::Google
+        );
+        assert_eq!(target_for_id(0), None);
+        assert_eq!(target_for_id(FIRST_TARGET + 4), None);
+        for target in Target::ALL {
+            let mut settings = Settings::parse("ko fr de manual");
+            settings.target = target;
+            settings.save().unwrap();
+            let restored = Settings::load();
+            assert_eq!(restored.target, target);
+            assert_eq!(
+                (
+                    restored.from,
+                    restored.to,
+                    restored.second,
+                    restored.updates
+                ),
+                (Some(9), 6, 7, false)
+            );
+            unsafe {
+                let menu = destinations(restored.target);
+                assert_eq!(GetMenuItemCount(menu), 4);
+                for (i, service) in Target::ALL.into_iter().enumerate() {
+                    let id = GetMenuItemID(menu, i as i32);
+                    assert_eq!(target_for_id(id as usize), Some(service));
+                    assert_eq!(
+                        GetMenuState(menu, id, MF_BYCOMMAND) & MF_CHECKED != 0,
+                        service == target
+                    );
+                    let mut label = [0u16; 32];
+                    let len = GetMenuStringW(menu, id, label.as_mut_ptr(), 32, MF_BYCOMMAND);
+                    assert_eq!(
+                        String::from_utf16_lossy(&label[..len as usize]),
+                        service.name()
+                    );
+                }
+                DestroyMenu(menu);
+            }
+        }
+        std::fs::remove_file(path().unwrap()).unwrap();
+    }
 }
