@@ -6,7 +6,7 @@ Sweep across words in a picture, PDF, video or desktop app. SnapLingua translate
 
 ## Quick start
 
-Extract the entire ZIP. Keep the `ocr` folder next to `SnapLingua.exe`. Exit an older copy from its tray menu before starting the new one. Look for two arrows on a mint tile in the notification area, including under the hidden icons arrow.
+Download the Windows x64 **.zip** from the latest release and extract it into a folder you can write to. The **.update** file is for SnapLingua itself. Keep the `ocr` folder next to `SnapLingua.exe`. Exit an older copy from its tray menu before starting the new one. Look for two arrows on a mint tile in the notification area, including under the hidden icons arrow.
 
 | Shortcut | Action |
 | --- | --- |
@@ -19,6 +19,16 @@ Extract the entire ZIP. Keep the `ocr` folder next to `SnapLingua.exe`. Exit an 
 | Enter | Translate immediately |
 | Shift + Enter | Insert a line break |
 | Esc | Cancel a stroke or dismiss the card |
+
+### Automatic updates
+
+Starting with v0.5.0, SnapLingua checks [GitHub Releases](https://github.com/dikolev1/SnapLingua/releases) about 20 seconds after startup and once a day while running. On v0.4.0 or earlier, install the latest ZIP once to get this feature.
+
+- Leave **Automatic updates** checked in the tray to download and install newer stable builds automatically.
+- Turn it off to skip background checks. **Check for updates** still checks, installs an available update and restarts the app.
+- SnapLingua verifies the version and publisher signature before installing. It waits for the overlay to close and for translation and copy work to finish, then restarts in the tray. The update request sends no selected text or images to GitHub.
+- Updates replace only the executable. Your OCR models and settings stay in place. Each previous executable is kept beside the app as a versioned `.bak` file. You can remove old backups after checking the new version.
+- For a read-only folder, a release that requires new OCR files, or an installation that runs as administrator, exit the app and extract the full ZIP into a writable folder.
 
 ### Selecting words
 
@@ -48,7 +58,7 @@ Alt + T checks the focused control and its containing document for selected text
 
 Images stay on the computer. Alt + C works offline. Translation sends selected or typed text and the language pair to [MyMemory](https://mymemory.translated.net/doc/spec.php) over HTTPS. Avoid confidential material. The service limits each request to 500 UTF-8 bytes and applies [daily usage limits](https://mymemory.translated.net/doc/usagelimits.php).
 
-The app keeps up to 96 translations in memory. Results can be reused for 15 minutes. Expired entries are removed on subsequent lookups. Choose **Clear translation cache** in the tray or exit to clear them. Only language preferences are saved by the app, in `%LOCALAPPDATA%\SnapLingua\languages.txt`.
+The app keeps up to 96 translations in memory. Results can be reused for 15 minutes. Expired entries are removed on subsequent lookups. Choose **Clear translation cache** in the tray or exit to clear them. Language and update preferences are saved, in `%LOCALAPPDATA%\SnapLingua\languages.txt`.
 
 Alt + C retries for up to 700 ms when another app has the clipboard open. A mint **Copied** label rises and fades near the pointer after a successful write. A red label indicates an error, such as a busy clipboard or no text found. Repeat the sweep to try again.
 
@@ -70,7 +80,22 @@ For the optional integration tests, use an interactive Windows desktop with Engl
 
 ```powershell
 $env:SNAP_TEST_OCR = (Resolve-Path target/release/ocr).Path
-cargo test --release --locked -- --include-ignored --test-threads=1 --nocapture
+cargo test --release --locked -- --include-ignored --skip signed_artifact --test-threads=1 --nocapture
 ```
+
+### Publishing an update
+
+Build a stable version with the release number in `Cargo.toml`. The Windows account that owns the **SnapLingua.Update.v1** CNG key can run the following commands from the repository. Use the exact same executable in the full ZIP.
+
+```powershell
+cargo build --release --locked
+$env:SNAP_RELEASE_EXE = (Resolve-Path target/release/snaplingua.exe).Path
+$env:SNAP_UPDATE = ./sign-update.ps1 -Executable $env:SNAP_RELEASE_EXE -OutputDirectory target/release
+cargo test --release --locked signed_artifact -- --ignored
+```
+
+Publish both the ZIP and the generated `.update` as assets on the stable GitHub release tagged `vX.Y.Z`. If users need a new OCR bundle, publish just the ZIP and the app will direct them to a manual download.
+
+The updater verifies an ECDSA P-256 signature over the platform, version and executable with the public key in `src/update-public.blob`. This signature is separate from Windows Authenticode. Keep the private key backed up securely. A replacement key cannot sign updates for installations that still trust the old key. Forks should change the GitHub repository paths and initialize their own signing identity before distribution.
 
 See [third-party notices](THIRD-PARTY.txt). The Windows package includes [Tesseract and Leptonica native libraries](https://www.nuget.org/packages/Tesseract/5.2.0) and [tessdata_fast models](https://github.com/tesseract-ocr/tessdata_fast). Their notices are included in the OCR folder.

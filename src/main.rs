@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod http;
 mod ocr;
 mod packs;
 mod stroke;
@@ -6,6 +7,7 @@ mod stroke;
 mod tests;
 mod translate;
 mod tray;
+mod update;
 mod view;
 use std::{
     mem::{size_of, zeroed},
@@ -38,6 +40,9 @@ const FADE: usize = 1;
 const TYPING: usize = 2;
 const CHORD: usize = 3;
 const COPY_RETRY: usize = 4;
+const UPDATE_CHECK: usize = 5;
+const UPDATE_POLL: usize = 6;
+const DAY_MS: u32 = 24 * 60 * 60 * 1000;
 const UNICODE: u32 = 13;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -767,11 +772,38 @@ impl App {
         view::push(local);
     }
     unsafe fn run(&mut self) {
+        let mut updates = update::State::Idle;
+        let mut last_use = Instant::now();
+        if self.settings.updates {
+            SetTimer(self.h, UPDATE_CHECK, 20_000, None);
+        }
         let restart = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             match msg.message {
-                WM_HOTKEY => self.command(msg.wParam),
+                WM_HOTKEY => {
+                    last_use = Instant::now();
+                    self.command(msg.wParam)
+                }
+                WM_TIMER if msg.wParam == UPDATE_CHECK && self.settings.updates => {
+                    SetTimer(self.h, UPDATE_CHECK, DAY_MS, None);
+                    updates.start(false);
+                    SetTimer(self.h, UPDATE_POLL, 1000, None);
+                }
+                WM_TIMER if msg.wParam == UPDATE_POLL => {
+                    let idle = IsWindowVisible(self.h) == 0
+                        && !self.selecting
+                        && self.editor.retry.is_none()
+                        && self.active.load(Ordering::Relaxed) == 0
+                        && last_use.elapsed().as_secs() >= 5;
+                    if let Some(info) = updates.poll(idle) {
+                        last_use = Instant::now();
+                        tray::notify(self.h, self.icon, NIM_MODIFY, info);
+                    }
+                    if matches!(updates, update::State::Idle) {
+                        KillTimer(self.h, UPDATE_POLL);
+                    }
+                }
                 WM_KEYDOWN | WM_SYSKEYDOWN if msg.wParam == VK_ESCAPE as usize => self.hide(),
                 WM_RBUTTONDOWN if msg.hwnd == self.h => self.hide(),
                 EDITED
@@ -844,9 +876,45 @@ impl App {
                 MENU => {
                     self.hide();
                     let id = tray::menu(self.h, self.settings);
-                    self.command(id);
+                    last_use = Instant::now();
+                    match id {
+                        9 => {
+                            self.settings.updates = !self.settings.updates;
+                            if self.settings.save().is_err() {
+                                self.settings.updates = !self.settings.updates;
+                                tray::notify(
+                                    self.h,
+                                    self.icon,
+                                    NIM_MODIFY,
+                                    "Could not save the update preference.",
+                                );
+                            } else if self.settings.updates {
+                                SetTimer(self.h, UPDATE_CHECK, 1000, None);
+                            } else {
+                                KillTimer(self.h, UPDATE_CHECK);
+                                KillTimer(self.h, UPDATE_POLL);
+                                updates = update::State::Idle;
+                            }
+                        }
+                        10 => {
+                            updates.start(true);
+                            SetTimer(self.h, UPDATE_POLL, 500, None);
+                            tray::notify(
+                                self.h,
+                                self.icon,
+                                NIM_MODIFY,
+                                if matches!(updates, update::State::Ready(_)) {
+                                    "Update ready. SnapLingua will restart when idle."
+                                } else {
+                                    "Checking GitHub for updates…"
+                                },
+                            );
+                        }
+                        _ => self.command(id),
+                    }
                 }
                 DONE => {
+                    last_use = Instant::now();
                     while let Ok((id, event)) = self.rx.try_recv() {
                         if id == self.request {
                             self.event(event)
@@ -870,14 +938,32 @@ fn main() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let name = wide("SnapLingua");
-        let lock = CreateMutexW(null(), 0, wide("Local\\SnapLingua.Tray").as_ptr());
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            let hwnd = FindWindowW(name.as_ptr(), name.as_ptr());
-            if !hwnd.is_null() {
-                PostMessageW(hwnd, MENU, 0, 0);
+        let updated = std::env::args_os().nth(1).is_some_and(|s| s == "--updated");
+        let mutex = wide("Local\\SnapLingua.Tray");
+        let start = Instant::now();
+        let lock = loop {
+            let handle = CreateMutexW(null(), 0, mutex.as_ptr());
+            if handle.is_null() {
+                return;
             }
-            return;
-        }
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                break handle;
+            }
+            CloseHandle(handle);
+            if !updated {
+                let hwnd = FindWindowW(name.as_ptr(), name.as_ptr());
+                if !hwnd.is_null() {
+                    PostMessageW(hwnd, MENU, 0, 0);
+                }
+                return;
+            }
+            // The previous instance owns the tray icon and hotkeys until its
+            // message loop exits. Don't register them before it releases both.
+            if start.elapsed().as_secs() >= 5 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
         let instance = GetModuleHandleW(null());
         let class = WNDCLASSW {
             lpfnWndProc: Some(procedure),
@@ -910,7 +996,9 @@ fn main() {
                 unavailable.push(format!("Alt+{key}"))
             }
         }
-        let info = if unavailable.is_empty() {
+        let info = if updated && unavailable.is_empty() {
+            format!("Updated to SnapLingua v{}.", update::VERSION)
+        } else if unavailable.is_empty() {
             "Alt+Q to translate, Alt+C to copy. Translation sends text to MyMemory. Click the tray icon for settings.".into()
         } else {
             format!(

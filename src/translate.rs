@@ -1,11 +1,8 @@
-use crate::wide;
 use std::{
     collections::VecDeque,
-    ptr::null,
     sync::Mutex,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::Networking::WinHttp::*;
 
 pub const LANG: [(&str, &str); 10] = [
     ("en", "English"),
@@ -147,7 +144,7 @@ pub fn translate(text: &str, source: Option<usize>, target: usize) -> Answer {
         }
     }
     let path = format!("/get?q={}&langpair={from}%7C{to}", encode(text));
-    let data = unsafe { get(&path) }?;
+    let data = crate::http::get(crate::http::Endpoint::Translation, &path).map_err(|_| NETWORK)?;
     let value = parse(&data, from)?;
     let mut cache = CACHE.lock().unwrap();
     if cache.len() >= 96 {
@@ -191,77 +188,6 @@ fn parse(bytes: &[u8], from: &str) -> Answer {
 }
 
 const NETWORK: &str = "Cannot reach MyMemory. Check your connection.";
-struct Handle(*mut std::ffi::c_void);
-impl Handle {
-    fn new(h: *mut std::ffi::c_void) -> Result<Self, &'static str> {
-        if h.is_null() {
-            Err(NETWORK)
-        } else {
-            Ok(Self(h))
-        }
-    }
-}
-impl Drop for Handle {
-    fn drop(&mut self) {
-        unsafe {
-            WinHttpCloseHandle(self.0);
-        }
-    }
-}
-unsafe fn get(path: &str) -> Result<Vec<u8>, &'static str> {
-    let session = Handle::new(WinHttpOpen(
-        wide("SnapLingua/0.4").as_ptr(),
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        null(),
-        null(),
-        0,
-    ))?;
-    WinHttpSetTimeouts(session.0, 3500, 3500, 5000, 7000);
-    let host = Handle::new(WinHttpConnect(
-        session.0,
-        wide("api.mymemory.translated.net").as_ptr(),
-        443,
-        0,
-    ))?;
-    let req = Handle::new(WinHttpOpenRequest(
-        host.0,
-        wide("GET").as_ptr(),
-        wide(path).as_ptr(),
-        null(),
-        null(),
-        null(),
-        WINHTTP_FLAG_SECURE,
-    ))?;
-    let redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    if WinHttpSetOption(
-        req.0,
-        WINHTTP_OPTION_REDIRECT_POLICY,
-        (&redirects as *const u32).cast(),
-        4,
-    ) == 0
-        || WinHttpSendRequest(req.0, null(), 0, null(), 0, 0, 0) == 0
-        || WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0
-    {
-        return Err(NETWORK);
-    }
-    let mut bytes = Vec::new();
-    let mut buf = [0u8; 8192];
-    loop {
-        let mut n = 0;
-        if WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) == 0 {
-            return Err(NETWORK);
-        }
-        if n == 0 {
-            break;
-        }
-        if bytes.len() + n as usize > 512 * 1024 {
-            return Err("Translation response too large.");
-        }
-        bytes.extend_from_slice(&buf[..n as usize]);
-    }
-    Ok(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

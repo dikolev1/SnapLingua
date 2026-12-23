@@ -6,6 +6,7 @@ pub struct Settings {
     pub from: Option<usize>,
     pub to: usize,
     pub second: usize,
+    pub updates: bool,
 }
 fn path() -> Option<PathBuf> {
     Some(
@@ -32,7 +33,12 @@ impl Settings {
         let second = next()
             .filter(|i| *i != to)
             .unwrap_or(if to == 0 { 1 } else { 0 });
-        Self { from, to, second }
+        Self {
+            from,
+            to,
+            second,
+            updates: vals.next() != Some("manual"),
+        }
     }
     pub fn choose(&mut self, id: usize) {
         match id {
@@ -60,10 +66,11 @@ impl Settings {
         std::fs::write(
             p,
             format!(
-                "{} {} {}",
+                "{} {} {} {}",
                 self.from.map(|i| LANG[i].0).unwrap_or("auto"),
                 LANG[self.to].0,
-                LANG[self.second].0
+                LANG[self.second].0,
+                if self.updates { "auto" } else { "manual" }
             ),
         )
     }
@@ -154,6 +161,19 @@ pub unsafe fn menu(hwnd: HWND, s: Settings) -> usize {
     languages(m, "Screen OCR", 100, s.from, None);
     item(m, 5, "Clear translation cache", 0);
     item(m, 0, "", MF_SEPARATOR);
+    item(
+        m,
+        9,
+        "Automatic updates",
+        if s.updates { MF_CHECKED } else { 0 },
+    );
+    item(
+        m,
+        10,
+        concat!("Check for updates    v", env!("CARGO_PKG_VERSION")),
+        0,
+    );
+    item(m, 0, "", MF_SEPARATOR);
     item(m, 0, "Online translation via MyMemory", MF_GRAYED);
     item(m, 6, "Help and privacy", 0);
     item(m, 7, "Exit SnapLingua", 0);
@@ -173,5 +193,5 @@ pub unsafe fn menu(hwnd: HWND, s: Settings) -> usize {
     id
 }
 pub unsafe fn help(hwnd: HWND) {
-    MessageBoxW(hwnd,wide("Alt+Q   Click a word or sweep across words to translate.\nAlt+C   Sweep to copy locally.\nAlt+T   Translate the active selection or open the editor.\n\nType in either field. Both detect the language. Your primary language translates into your second language. Other input translates into your primary language. Choose both in the tray. Click a language label to override this card. Enter translates immediately.\n\nCtrl+C   Copy translation and close.\nCtrl+C+C   Hold Ctrl and tap C twice for the original.\nEsc   Dismiss.\n\nText is sent to MyMemory after a typing pause (500 UTF-8 bytes per request). Avoid confidential text. Images stay local. You can clear the memory cache from the tray.").as_ptr(),wide("SnapLingua  •  Help and privacy").as_ptr(),MB_OK|MB_ICONINFORMATION);
+    MessageBoxW(hwnd,wide("Alt+Q   Click a word or sweep across words to translate.\nAlt+C   Sweep to copy locally.\nAlt+T   Translate the active selection or open the editor.\n\nType in either field. Both detect the language. Your primary language translates into your second language. Other input translates into your primary language. Choose both in the tray. Click a language label to override this card. Enter translates immediately.\n\nCtrl+C   Copy translation and close.\nCtrl+C+C   Hold Ctrl and tap C twice for the original.\nEsc   Dismiss.\n\nUpdates come from GitHub. When automatic updates are on, SnapLingua checks at startup and daily. It restarts after the overlay closes.\n\nText is sent to MyMemory after a typing pause (500 UTF-8 bytes per request). Avoid confidential text. Images stay local. You can clear the memory cache from the tray.").as_ptr(),wide("SnapLingua  •  Help and privacy").as_ptr(),MB_OK|MB_ICONINFORMATION);
 }

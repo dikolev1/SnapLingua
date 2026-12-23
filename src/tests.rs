@@ -160,6 +160,7 @@ fn overlay() {
                 from: None,
                 to: 1,
                 second: 0,
+                updates: false,
             },
             selecting: false,
             copy_only: false,
@@ -426,6 +427,8 @@ fn packs_all() {
 fn directions() {
     let mut s = Settings::parse("auto ru");
     assert_eq!((s.to, s.second), (1, 0));
+    assert!(s.updates);
+    assert!(!Settings::parse("auto ru en manual").updates);
     s.choose(200);
     assert_eq!((s.to, s.second), (0, 1));
     s.choose(302);
