@@ -243,7 +243,7 @@ impl State {
                 match result {
                     Ok(Some(package)) => {
                         *self = Self::Ready(package);
-                        Some("Update verified. SnapLingua will restart when the overlay is closed.")
+                        Some("Update verified. Close Settings and the overlay to restart SnapLingua.")
                     }
                     Ok(None) => asked.then_some("SnapLingua is up to date."),
                     Err(NETWORK) if !asked => None,

@@ -30,17 +30,23 @@ Hold **Alt + G for 1.2 seconds** and keep holding. A wheel appears around the po
 
 ![Search wheel with Google above, YouTube on the right, Claude below and ChatGPT on the left](docs/search-wheel.png)
 
-Move toward the service you want. **Release either key** to confirm and search. SnapLingua saves the choice for future searches, including after a restart. Press Esc before releasing to cancel. You can also change the default in **Search destination** in the tray without starting a search.
+Move toward the service you want. **Release either key** to confirm and search. SnapLingua saves the choice for future searches, including after a restart. Press Esc before releasing to cancel. You can also change the default under **Search destination** in Settings without starting a search.
 
 Your browser opens the chosen service with your text in the URL. Google and YouTube use their search pages. ChatGPT and Claude receive the text as a prompt. An AI site may ask you to sign in or confirm the prompt, or it may submit the prompt immediately. Avoid sensitive text. The URL may appear in browser history. Search leaves your clipboard unchanged.
+
+### Settings
+
+Left-click the tray icon to open Settings. Changes save immediately. Right-click the icon for quick actions, Settings and Exit.
+
+![SnapLingua Settings showing languages, screen OCR, search destination, updates and cache](docs/settings.png)
 
 ### Automatic updates
 
 Starting with v0.5.0, SnapLingua checks [GitHub Releases](https://github.com/dikolev1/SnapLingua/releases) about 20 seconds after startup and once a day while running. On v0.4.0 or earlier, install the latest ZIP once to get this feature.
 
-- Leave **Automatic updates** checked in the tray to download and install newer stable builds automatically.
+- Leave **Automatic updates** enabled in Settings to download and install newer stable builds automatically.
 - Turn it off to skip background checks. **Check for updates** still checks, installs an available update and restarts the app.
-- SnapLingua verifies the version and publisher signature before installing. It waits for the overlay to close and for translation and copy work to finish, then restarts in the tray. The update request sends no selected text or images to GitHub.
+- SnapLingua verifies the version and publisher signature before installing. It waits for Settings and the overlay to close and for translation and copy work to finish, then restarts in the tray. The update request sends no selected text or images to GitHub.
 - Updates replace only the executable. Your OCR models and settings stay in place. Each previous executable is kept beside the app as a versioned `.bak` file. You can remove old backups after checking the new version.
 - For a read-only folder, a release that requires new OCR files, or an installation that runs as administrator, exit the app and extract the full ZIP into a writable folder.
 
@@ -50,7 +56,7 @@ Cross the middle of each word you want. Bend the line to skip other words or mov
 
 ### Choosing your language pair
 
-Choose **Primary language** and **Second language** from the tray menu. Open either ⓘ submenu for an example using your current settings. The defaults are Russian and English. Input in your primary language translates into your second language. Other input translates into your primary language.
+Choose **Primary language** and **Second language** in Settings. Use the arrows between the two to swap them. The defaults are Russian and English. Input in your primary language translates into your second language. Other input translates into your primary language.
 
 | Input with the default pair | Result |
 | --- | --- |
@@ -64,7 +70,7 @@ The last field you edit is the original. Translation starts after a 450 ms pause
 
 ## Languages and limitations
 
-The Windows package includes local OCR models for English, Russian, Kazakh, Ukrainian, Japanese, Simplified Chinese, French, German, Spanish and Korean. Windows OCR runs first where available. SnapLingua checks additional local models for missing scripts and accents. When Windows returns competing English and Russian readings of an uppercase headline, SnapLingua looks for a high-confidence match from the bundled models. Automatic recognition and language detection can still get short words or stylized fonts wrong. Choose **Screen OCR** in the tray before another sweep to specify an OCR language.
+The Windows package includes local OCR models for English, Russian, Kazakh, Ukrainian, Japanese, Simplified Chinese, French, German, Spanish and Korean. Windows OCR runs first where available. SnapLingua checks additional local models for missing scripts and accents. When Windows returns competing English and Russian readings of an uppercase headline, SnapLingua looks for a high-confidence match from the bundled models. Automatic recognition and language detection can still get short words or stylized fonts wrong. Choose **Screen OCR** in Settings before another sweep to specify an OCR language.
 
 Alt + T checks the focused control and its containing document for selected text. It can also check the document under your pointer in the active window. It uses Windows accessibility APIs without simulating a copy or reading the clipboard. Apps that hide selections open the empty editor instead. You can paste there or use **Translate clipboard** in the tray. Protected video, secure desktops and some exclusive full-screen apps may prevent screen capture.
 
@@ -72,7 +78,7 @@ Alt + T checks the focused control and its containing document for selected text
 
 Images stay on the computer. Alt + C works offline. Translation sends selected or typed text and the language pair to [MyMemory](https://mymemory.translated.net/doc/spec.php) over HTTPS. Avoid confidential material. The service limits each request to 500 UTF-8 bytes and applies [daily usage limits](https://mymemory.translated.net/doc/usagelimits.php).
 
-The app keeps up to 96 translations in memory. Results can be reused for 15 minutes. Expired entries are removed on subsequent lookups. Choose **Clear translation cache** in the tray or exit to clear them. Language, search and update preferences are saved in `%LOCALAPPDATA%\SnapLingua\languages.txt`.
+The app keeps up to 96 translations in memory. Results can be reused for 15 minutes. Expired entries are removed on subsequent lookups. Choose **Clear cache** in Settings or exit to clear them. Language, search and update preferences are saved in `%LOCALAPPDATA%\SnapLingua\languages.txt`.
 
 Alt + C retries for up to 700 ms when another app has the clipboard open. A mint **Copied** label rises and fades near the pointer after a successful write. A red label indicates an error, such as a busy clipboard or no text found. Repeat the sweep to try again.
 

@@ -2,6 +2,7 @@
 mod http;
 mod ocr;
 mod packs;
+mod preferences;
 mod search;
 mod stroke;
 #[cfg(test)]
@@ -212,7 +213,9 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             return 1;
         }
         TRAY => {
-            if matches!(l as u32, WM_RBUTTONUP | WM_LBUTTONUP | WM_CONTEXTMENU) {
+            if l as u32 == WM_LBUTTONUP {
+                PostMessageW(h, MENU, preferences::OPEN, 0);
+            } else if matches!(l as u32, WM_RBUTTONUP | WM_CONTEXTMENU) {
                 PostMessageW(h, MENU, 0, 0);
             }
         }
@@ -960,6 +963,7 @@ impl App {
         view::push(local);
     }
     unsafe fn run(&mut self) {
+        let mut settings_window: HWND = null_mut();
         let mut updates = update::State::Idle;
         let mut last_use = Instant::now();
         if self.settings.updates {
@@ -968,6 +972,13 @@ impl App {
         let restart = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if !settings_window.is_null() {
+                if !preferences::active() {
+                    settings_window = null_mut();
+                } else if preferences::dispatch(settings_window, &msg) {
+                    continue;
+                }
+            }
             match msg.message {
                 WM_HOTKEY => {
                     last_use = Instant::now();
@@ -979,7 +990,8 @@ impl App {
                     SetTimer(self.h, UPDATE_POLL, 1000, None);
                 }
                 WM_TIMER if msg.wParam == UPDATE_POLL => {
-                    let idle = self.press.is_none()
+                    let idle = settings_window.is_null()
+                        && self.press.is_none()
                         && IsWindowVisible(self.h) == 0
                         && !self.selecting
                         && self.editor.retry.is_none()
@@ -988,6 +1000,16 @@ impl App {
                     if let Some(info) = updates.poll(idle) {
                         last_use = Instant::now();
                         tray::notify(self.h, self.icon, NIM_MODIFY, info);
+                        preferences::refresh(
+                            settings_window,
+                            self.settings,
+                            match updates {
+                                update::State::Ready(_) => {
+                                    "Update ready. Close Settings to install."
+                                }
+                                _ => info,
+                            },
+                        );
                     }
                     if matches!(updates, update::State::Idle) {
                         KillTimer(self.h, UPDATE_POLL);
@@ -1002,7 +1024,13 @@ impl App {
                 {
                     self.changed(msg.wParam, false)
                 }
-                WM_TIMER if msg.wParam == SEARCH_TIMER => self.poll_search(),
+                WM_TIMER if msg.wParam == SEARCH_TIMER => {
+                    let previous = self.settings.target;
+                    self.poll_search();
+                    if previous != self.settings.target {
+                        preferences::refresh(settings_window, self.settings, "");
+                    }
+                }
                 WM_TIMER if msg.wParam == COPY_RETRY => self.retry_copy(),
                 WM_TIMER if msg.wParam == FADE => self.animate_notice(),
                 WM_TIMER if msg.wParam == TYPING => self.translate(),
@@ -1060,11 +1088,29 @@ impl App {
                 {
                     self.hide()
                 }
-                MENU => {
-                    self.hide();
-                    let id = tray::menu(self.h, self.settings);
+                MENU | preferences::CHANGE => {
+                    let id = if msg.message == MENU {
+                        self.hide();
+                        if msg.wParam == preferences::OPEN {
+                            preferences::OPEN
+                        } else {
+                            tray::menu(self.h, self.settings)
+                        }
+                    } else if msg.lParam as HWND == settings_window && !settings_window.is_null() {
+                        msg.wParam
+                    } else {
+                        continue;
+                    };
                     last_use = Instant::now();
                     match id {
+                        preferences::OPEN => {
+                            if settings_window.is_null() {
+                                settings_window =
+                                    preferences::open(self.h, self.icon, self.settings);
+                            } else {
+                                SetForegroundWindow(settings_window);
+                            }
+                        }
                         9 => {
                             self.settings.updates = !self.settings.updates;
                             if self.settings.save().is_err() {
@@ -1105,6 +1151,20 @@ impl App {
                             }
                         }
                     }
+                    if id != 0 && id != preferences::OPEN {
+                        preferences::refresh(
+                            settings_window,
+                            self.settings,
+                            match id {
+                                5 => "Translation cache cleared",
+                                10 if matches!(updates, update::State::Ready(_)) => {
+                                    "Update ready. Close Settings to install."
+                                }
+                                10 => "Checking for updates…",
+                                _ => "",
+                            },
+                        );
+                    }
                 }
                 DONE => {
                     last_use = Instant::now();
@@ -1123,6 +1183,9 @@ impl App {
                     DispatchMessageW(&msg);
                 }
             }
+        }
+        if preferences::active() {
+            DestroyWindow(settings_window);
         }
     }
 }

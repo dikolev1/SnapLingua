@@ -3,11 +3,11 @@ use std::cell::RefCell;
 
 pub const W: i32 = 420;
 pub const H: i32 = 340;
-const BG: u32 = 0x261b13;
+pub(super) const BG: u32 = 0x261b13;
 pub const PANEL: u32 = 0x3c2e23;
-const MINT: u32 = 0xcded75;
+pub(super) const MINT: u32 = 0xcded75;
 pub const TEXT: u32 = 0xfffaf4;
-const SOFT: u32 = 0xdbc2ac;
+pub(super) const SOFT: u32 = 0xdbc2ac;
 
 #[derive(Default)]
 pub struct Card {
@@ -132,17 +132,17 @@ pub unsafe fn destroy_editors(h: HWND, font: HFONT) {
         DeleteObject(font);
     }
 }
-unsafe fn fill(dc: HDC, r: RECT, color: u32) {
+pub(super) unsafe fn fill(dc: HDC, r: RECT, color: u32) {
     let b = CreateSolidBrush(color);
     FillRect(dc, &r, b);
     DeleteObject(b);
 }
-struct Canvas {
-    dc: HDC,
-    scale: f32,
+pub(super) struct Canvas {
+    pub(super) dc: HDC,
+    pub(super) scale: f32,
 }
 impl Canvas {
-    fn rect(&self, x: i32, y: i32, w: i32, h: i32) -> RECT {
+    pub(super) fn rect(&self, x: i32, y: i32, w: i32, h: i32) -> RECT {
         let px = |n: i32| (n as f32 * self.scale).round() as i32;
         RECT {
             left: px(x),
@@ -151,7 +151,15 @@ impl Canvas {
             bottom: px(y + h),
         }
     }
-    unsafe fn label(&self, s: &str, mut r: RECT, size: i32, weight: i32, color: u32, flags: u32) {
+    pub(super) unsafe fn label(
+        &self,
+        s: &str,
+        mut r: RECT,
+        size: i32,
+        weight: i32,
+        color: u32,
+        flags: u32,
+    ) {
         let font = CreateFontW(
             -(size as f32 * self.scale).round() as i32,
             0,
