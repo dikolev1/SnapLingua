@@ -14,7 +14,6 @@ pub struct Card {
     pub labels: [String; 2],
     pub input: Option<usize>,
     pub status: String,
-    pub local: bool,
     pub ready: bool,
 
     pub scale: f32,
@@ -26,6 +25,11 @@ pub enum Scene {
     None,
     Select(Vec<POINT>),
     Result(Card),
+    Notice {
+        text: &'static str,
+        error: bool,
+        scale: f32,
+    },
 }
 thread_local! { static SCENE:RefCell<Scene>=RefCell::new(Scene::None); }
 pub fn scene(s: Scene) {
@@ -76,7 +80,7 @@ pub unsafe fn set(h: HWND, i: usize, s: &str) {
     );
     SETTING.set(false);
 }
-pub unsafe fn editors(h: HWND, scale: f32, local: bool) -> HFONT {
+pub unsafe fn editors(h: HWND, scale: f32) -> HFONT {
     let px = |n: i32| (n as f32 * scale).round() as i32;
     let font = CreateFontW(
         -px(18),
@@ -94,7 +98,7 @@ pub unsafe fn editors(h: HWND, scale: f32, local: bool) -> HFONT {
         0,
         wide("Segoe UI").as_ptr(),
     );
-    for i in 0..if local { 1 } else { 2 } {
+    for i in 0..2 {
         let e = CreateWindowExW(
             0,
             wide("EDIT").as_ptr(),
@@ -106,7 +110,7 @@ pub unsafe fn editors(h: HWND, scale: f32, local: bool) -> HFONT {
             px(28),
             px(73 + i * 108),
             px(364),
-            px(if local { 164 } else { 55 }),
+            px(55),
             h,
             (100 + i) as HMENU,
             GetModuleHandleW(null()),
@@ -209,7 +213,7 @@ impl Canvas {
             single,
         );
         self.label(
-            if c.local { "LOCAL COPY" } else { "MyMemory" },
+            "MyMemory",
             self.rect(180, 7, 184, 27),
             12,
             500,
@@ -224,9 +228,9 @@ impl Canvas {
             SOFT,
             single | DT_CENTER,
         );
-        for i in 0..if c.local { 1 } else { 2 } {
+        for i in 0..2 {
             let y = 39 + 108 * i;
-            let r = self.rect(16, y, 388, if c.local { 207 } else { 99 });
+            let r = self.rect(16, y, 388, 99);
             let brush = CreateSolidBrush(PANEL);
             let old = SelectObject(dc, brush);
             let pen = SelectObject(dc, GetStockObject(NULL_PEN));
@@ -244,9 +248,7 @@ impl Canvas {
                 single,
             );
             self.label(
-                if c.local {
-                    "Original"
-                } else if let Some(input) = c.input {
+                if let Some(input) = c.input {
                     if i as usize == input {
                         "Original"
                     } else {
@@ -273,11 +275,7 @@ impl Canvas {
             single,
         );
         self.button(self.rect(16, 284, 185, 39), "Copy original", false);
-        self.button(
-            self.rect(209, 284, 195, 39),
-            if c.local { "Done" } else { "Copy translation" },
-            c.ready || c.local,
-        );
+        self.button(self.rect(209, 284, 195, 39), "Copy translation", c.ready);
     }
 }
 pub unsafe fn paint(hwnd: HWND) {
@@ -293,6 +291,20 @@ pub unsafe fn paint(hwnd: HWND) {
                 SelectObject(dc, old);
                 DeleteObject(pen);
             }
+        }
+        Scene::Notice { text, error, scale } => {
+            let mut r = zeroed();
+            GetClientRect(hwnd, &mut r);
+            fill(dc, r, if *error { 0x3432b6 } else { MINT });
+            SetBkMode(dc, TRANSPARENT as i32);
+            Canvas { dc, scale: *scale }.label(
+                text,
+                r,
+                14,
+                600,
+                if *error { TEXT } else { BG },
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+            );
         }
         Scene::Result(c) => {
             let mut r = zeroed();

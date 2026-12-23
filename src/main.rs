@@ -34,6 +34,7 @@ const DONE: u32 = WM_APP + 3;
 const BLUR: u32 = WM_APP + 4;
 const QUIT: u32 = WM_APP + 5;
 const EDITED: u32 = WM_APP + 6;
+const FADE: usize = 1;
 const TYPING: usize = 2;
 const CHORD: usize = 3;
 const COPY_RETRY: usize = 4;
@@ -191,8 +192,32 @@ struct Editor {
     copy_when_ready: bool,
     busy: bool,
     retry: Option<(String, Instant, bool)>,
-    copied: Option<Instant>,
+    notice: Option<Notice>,
 }
+unsafe fn monitor_layout(p: POINT) -> (RECT, f32) {
+    let monitor = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+    let mut info: MONITORINFO = zeroed();
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(monitor, &mut info);
+    let r = info.rcWork;
+    let mut dpi = 96;
+    let mut dy = 96;
+    GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
+    let scale = (dpi as f32 / 96.)
+        .min((r.right - r.left - 10) as f32 / view::W as f32)
+        .max(0.5);
+    (r, scale)
+}
+
+struct Notice {
+    start: Instant,
+    duration: f32,
+    x: i32,
+    y: i32,
+    rise: f32,
+    style: isize,
+}
+
 struct App {
     h: HWND,
     icon: HICON,
@@ -215,11 +240,14 @@ impl App {
         KillTimer(self.h, TYPING);
         KillTimer(self.h, CHORD);
         view::destroy_editors(self.h, self.editor.font);
-        self.editor = Editor::default();
         ReleaseCapture();
-        KillTimer(self.h, 1);
+        KillTimer(self.h, FADE);
         KillTimer(self.h, COPY_RETRY);
         ShowWindow(self.h, SW_HIDE);
+        if let Some(notice) = &self.editor.notice {
+            SetWindowLongPtrW(self.h, GWL_EXSTYLE, notice.style);
+        }
+        self.editor = Editor::default();
         if self.selecting {
             // Release the large surface when the user cancels a selection.
             SetWindowPos(
@@ -256,19 +284,74 @@ impl App {
         redraw(self.h);
         SetCursor(LoadCursorW(null_mut(), IDC_CROSS));
     }
+    unsafe fn notice(&mut self, text: &'static str, error: bool) {
+        let p = cursor();
+        let (r, scale) = monitor_layout(p);
+        let px = |n: f32| (scale * n).round() as i32;
+        let w = px(if error { 162. } else { 80. });
+        let h = px(32.);
+        let x = (p.x - w / 2).min(r.right - w - 4).max(r.left + 4);
+        let rise = px(23.);
+        let above = p.y - h - px(14.);
+        let y = if above - rise >= r.top + 4 {
+            above
+        } else {
+            p.y + px(24.) + rise
+        };
+        let style = GetWindowLongPtrW(self.h, GWL_EXSTYLE);
+        SetWindowLongPtrW(
+            self.h,
+            GWL_EXSTYLE,
+            style | (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) as isize,
+        );
+        self.editor.notice = Some(Notice {
+            start: Instant::now(),
+            duration: if error { 1.5 } else { 0.9 },
+            x,
+            y,
+            rise: rise as f32,
+            style,
+        });
+        view::scene(Scene::Notice { text, error, scale });
+        SetWindowRgn(self.h, CreateRoundRectRgn(0, 0, w + 1, h + 1, h, h), 0);
+        SetLayeredWindowAttributes(self.h, 0, 250, LWA_ALPHA);
+        SetWindowPos(
+            self.h,
+            HWND_TOPMOST,
+            x,
+            y,
+            w,
+            h,
+            SWP_SHOWWINDOW | SWP_NOACTIVATE,
+        );
+        redraw(self.h);
+        if SetTimer(self.h, FADE, 16, None) == 0 {
+            self.hide();
+        }
+    }
+    unsafe fn animate_notice(&mut self) {
+        let Some(n) = &self.editor.notice else { return };
+        let t = n.start.elapsed().as_secs_f32() / n.duration;
+        if t >= 1. {
+            self.hide();
+            return;
+        }
+        let y = n.y - (n.rise * t * (2. - t)).round() as i32;
+        let alpha = (250. * ((1. - t) / 0.4).min(1.)) as u8;
+        SetWindowPos(
+            self.h,
+            null_mut(),
+            n.x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+        SetLayeredWindowAttributes(self.h, 0, alpha, LWA_ALPHA);
+    }
     unsafe fn show(&mut self, msg: &str) {
         let p = self.position;
-        let monitor = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
-        let mut info: MONITORINFO = zeroed();
-        info.cbSize = size_of::<MONITORINFO>() as u32;
-        GetMonitorInfoW(monitor, &mut info);
-        let r = info.rcWork;
-        let mut dpi = 96;
-        let mut dy = 96;
-        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
-        let scale = (dpi as f32 / 96.)
-            .min((r.right - r.left - 10) as f32 / view::W as f32)
-            .max(0.5);
+        let (r, scale) = monitor_layout(p);
         let w = (view::W as f32 * scale).round() as i32;
         let h = (view::H as f32 * scale).round() as i32;
         let x = (p.x + 12).min(r.right - w - 5).max(r.left + 5);
@@ -280,33 +363,23 @@ impl App {
         view::scene(Scene::Result(Card {
             status: msg.into(),
             scale,
-            local: self.copy_only,
             ..Default::default()
         }));
         self.labels();
         SetLayeredWindowAttributes(self.h, 0, 240, LWA_ALPHA);
         let arc = (28. * scale) as i32;
         SetWindowRgn(self.h, CreateRoundRectRgn(0, 0, w + 1, h + 1, arc, arc), 0);
-        self.editor.font = view::editors(self.h, scale, self.copy_only);
-        let flags = if self.copy_only {
-            SWP_SHOWWINDOW | SWP_NOACTIVATE
-        } else {
-            SWP_SHOWWINDOW
-        };
-        SetWindowPos(self.h, HWND_TOPMOST, x, y, w, h, flags);
-        if !self.copy_only {
-            SetForegroundWindow(self.h);
-            SetFocus(self.h);
-        }
+        self.editor.font = view::editors(self.h, scale);
+        SetWindowPos(self.h, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
+        SetForegroundWindow(self.h);
+        SetFocus(self.h);
         redraw(self.h);
     }
     fn labels(&self) {
         let e = &self.editor;
         let name = |id: usize| format!("{}   ▾", LANG[id].1);
         let mut labels = [name(self.settings.second), name(self.settings.to)];
-        if self.copy_only {
-            labels[0] = "Local OCR".into();
-        } else if e.has_input {
+        if e.has_input {
             labels[e.input] = if let Some(id) = e.source {
                 name(id)
             } else if let Some(id) = e.detected {
@@ -333,6 +406,17 @@ impl App {
         redraw(self.h);
     }
     unsafe fn error(&mut self, msg: &str) {
+        if self.copy_only {
+            let label = if msg.starts_with("No ") {
+                "No text found"
+            } else if msg.starts_with("OCR pack") {
+                "Missing OCR pack"
+            } else {
+                "Copy failed"
+            };
+            self.notice(label, true);
+            return;
+        }
         self.editor.busy = false;
         self.editor.copy_when_ready = false;
         if !view::showing() {
@@ -503,9 +587,10 @@ impl App {
                     self.blank();
                 } else if id == 3 {
                     let active = GetForegroundWindow() as usize;
+                    let point = self.position;
                     self.work(move |_| {
                         let _ap = ocr::Apartment::open();
-                        let text = ocr::selected(active as HWND).unwrap_or_default();
+                        let text = ocr::selected(active as HWND, point).unwrap_or_default();
                         Event::Selection(if GetForegroundWindow() as usize == active {
                             text
                         } else {
@@ -541,21 +626,13 @@ impl App {
             self.editor.retry = Some((text, start, close));
             return;
         }
-        if ok && close {
+        if !close {
+            self.notice(if ok { "Copied" } else { "Clipboard busy" }, !ok);
+        } else if ok {
             self.hide();
-            return;
-        }
-        if !view::showing() {
-            self.show("");
-            view::set(self.h, 0, &text);
-        }
-        if !ok {
+        } else {
             self.error("Clipboard busy. Text kept here. Try again.");
-            return;
         }
-        self.status("Copied to clipboard");
-        self.editor.copied = Some(Instant::now());
-        SetTimer(self.h, 1, 950, None);
     }
     unsafe fn retry_copy(&mut self) {
         KillTimer(self.h, COPY_RETRY);
@@ -588,11 +665,10 @@ impl App {
         }
     }
     unsafe fn chord(&mut self) {
-        if self.copy_only
-            || self
-                .editor
-                .first
-                .is_some_and(|t| t.elapsed().as_millis() <= 320)
+        if self
+            .editor
+            .first
+            .is_some_and(|t| t.elapsed().as_millis() <= 320)
         {
             self.copy_result(false)
         } else {
@@ -664,11 +740,7 @@ impl App {
                 }
             }
         } else if (284..324).contains(&y) && (16..404).contains(&x) {
-            if x >= 205 && self.copy_only {
-                self.hide()
-            } else {
-                self.copy_result(x >= 205)
-            }
+            self.copy_result(x >= 205)
         }
     }
     unsafe fn sample_path(&mut self, l: LPARAM) {
@@ -711,16 +783,7 @@ impl App {
                     self.changed(msg.wParam, false)
                 }
                 WM_TIMER if msg.wParam == COPY_RETRY => self.retry_copy(),
-                WM_TIMER
-                    if msg.wParam == 1
-                        && self.copy_only
-                        && self
-                            .editor
-                            .copied
-                            .is_some_and(|t| t.elapsed().as_millis() >= 900) =>
-                {
-                    self.hide()
-                }
+                WM_TIMER if msg.wParam == FADE => self.animate_notice(),
                 WM_TIMER if msg.wParam == TYPING => self.translate(),
                 WM_TIMER if msg.wParam == CHORD && self.editor.first.is_some() => {
                     self.copy_result(true)

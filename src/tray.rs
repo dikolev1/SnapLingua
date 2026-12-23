@@ -94,8 +94,18 @@ pub unsafe fn notify(hwnd: HWND, icon: HICON, op: u32, info: &str) -> bool {
 unsafe fn item(menu: HMENU, id: usize, label: &str, flags: u32) {
     AppendMenuW(menu, flags, id, wide(label).as_ptr());
 }
-unsafe fn languages(parent: HMENU, title: &str, base: usize, selected: Option<usize>) {
+unsafe fn languages(
+    parent: HMENU,
+    title: &str,
+    base: usize,
+    selected: Option<usize>,
+    hint: Option<String>,
+) {
     let sub = CreatePopupMenu();
+    if let Some(line) = &hint {
+        item(sub, 0, line, MF_GRAYED);
+        item(sub, 0, "", MF_SEPARATOR);
+    }
     let check = |v| if selected == v { MF_CHECKED } else { 0 };
     if base == 100 {
         item(sub, 99, "Detect automatically", check(None));
@@ -109,11 +119,12 @@ unsafe fn languages(parent: HMENU, title: &str, base: usize, selected: Option<us
             check(Some(i)),
         );
     }
+    let icon = if hint.is_some() { "ⓘ  " } else { "" };
     let label = selected.map(|i| LANG[i].1).unwrap_or("Auto");
     item(
         parent,
         sub as usize,
-        &format!("{title}     {label}"),
+        &format!("{icon}{title}     {label}"),
         MF_POPUP,
     );
 }
@@ -124,9 +135,23 @@ pub unsafe fn menu(hwnd: HWND, s: Settings) -> usize {
     item(m, 4, "Translate clipboard", 0);
     item(m, 8, "Type to translate\tAlt+T", 0);
     item(m, 0, "", MF_SEPARATOR);
-    languages(m, "Primary language", 200, Some(s.to));
-    languages(m, "Second language", 300, Some(s.second));
-    languages(m, "Screen OCR", 100, s.from);
+    let primary = LANG[s.to].1;
+    let second = LANG[s.second].1;
+    languages(
+        m,
+        "Primary language",
+        200,
+        Some(s.to),
+        Some(format!("Translate other languages into {primary}")),
+    );
+    languages(
+        m,
+        "Second language",
+        300,
+        Some(s.second),
+        Some(format!("Translate {primary} into {second}")),
+    );
+    languages(m, "Screen OCR", 100, s.from, None);
     item(m, 5, "Clear translation cache", 0);
     item(m, 0, "", MF_SEPARATOR);
     item(m, 0, "Online translation via MyMemory", MF_GRAYED);

@@ -89,7 +89,68 @@ unsafe fn edit_selection(active: HWND) -> Option<String> {
     )
 }
 
-pub fn selected(active: HWND) -> WinResult<String> {
+// A web selection can span several leaf controls. Only the containing
+// document may implement TextPattern. Never request the entire document.
+unsafe fn selection_ranges(element: &IUIAutomationElement) -> WinResult<String> {
+    let pattern: IUIAutomationTextPattern = element.GetCurrentPatternAs(UIA_TextPatternId)?;
+    let ranges = pattern.GetSelection()?;
+    let mut text = String::new();
+    for i in 0..ranges.Length()?.min(16) {
+        let part = ranges.GetElement(i)?.GetText(501)?.to_string();
+        let part = part.trim();
+        if !part.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(part);
+            if text.len() > 500 {
+                break;
+            }
+        }
+    }
+    Ok(text)
+}
+
+// On the pointer path accept a selection only from a visible document,
+// never an unfocused edit box with a saved highlight.
+unsafe fn selection_in_tree(
+    ui: &IUIAutomation,
+    active: HWND,
+    mut element: IUIAutomationElement,
+    focused: bool,
+) -> Option<String> {
+    let walker = ui.RawViewWalker().ok()?;
+    for depth in 0..24 {
+        if element.CurrentIsPassword().ok()?.as_bool() {
+            return Some(String::new());
+        }
+        let handle = element.CurrentNativeWindowHandle().ok()?.0;
+        if !handle.is_null() && GetAncestor(handle, GA_ROOT) != active {
+            break;
+        }
+        let role = element.CurrentControlType().ok()?;
+        let document = role == UIA_DocumentControlTypeId;
+        if (document || (focused && (depth == 0 || role == UIA_EditControlTypeId)))
+            && !element.CurrentIsOffscreen().ok()?.as_bool()
+        {
+            if let Ok(text) = selection_ranges(&element) {
+                if !text.is_empty() {
+                    return Some(text);
+                }
+            }
+        }
+        if role == UIA_EditControlTypeId {
+            return focused.then(String::new);
+        }
+        if document || handle == active {
+            break;
+        }
+        element = walker.GetParentElement(&element).ok()?;
+    }
+    None
+}
+
+pub fn selected(active: HWND, point: POINT) -> WinResult<String> {
     unsafe {
         if active.is_null() || GetForegroundWindow() != active {
             return Ok(String::new());
@@ -97,18 +158,35 @@ pub fn selected(active: HWND) -> WinResult<String> {
         if let Some(text) = edit_selection(active) {
             return Ok(text);
         }
-        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-        let el = ui.GetFocusedElement()?;
-        if el.CurrentIsPassword()?.as_bool() {
-            return Ok(String::new());
+        let ui: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+        let _ = ui.SetConnectionTimeout(200);
+        let _ = ui.SetTransactionTimeout(200);
+        // Chromium can enable its accessibility provider on the first query.
+        for attempt in 0..2 {
+            if attempt == 1 {
+                std::thread::sleep(std::time::Duration::from_millis(55));
+            }
+            if GetForegroundWindow() != active {
+                break;
+            }
+            if let Ok(el) = ui.GetFocusedElement() {
+                if let Some(text) = selection_in_tree(&ui, active, el, true) {
+                    return Ok(text);
+                }
+            }
+            if GetAncestor(WindowFromPoint(point), GA_ROOT) == active {
+                let p = windows::Win32::Foundation::POINT {
+                    x: point.x,
+                    y: point.y,
+                };
+                if let Ok(el) = ui.ElementFromPoint(p) {
+                    if let Some(text) = selection_in_tree(&ui, active, el, false) {
+                        return Ok(text);
+                    }
+                }
+            }
         }
-        let pattern: IUIAutomationTextPattern = el.GetCurrentPatternAs(UIA_TextPatternId)?;
-        let ranges = pattern.GetSelection()?;
-        if ranges.Length()? != 1 {
-            return Ok(String::new());
-        }
-        let s = ranges.GetElement(0)?.GetText(501)?.to_string();
-        Ok(s.trim().to_owned())
+        Ok(String::new())
     }
 }
 
@@ -257,6 +335,45 @@ fn score(s: &str, lang: &str) -> i32 {
     }
     good - bad
 }
+// An uppercase Cyrillic glyph can look like several Latin letters. A
+// longer reading alone is a poor tie-breaker for these headlines.
+fn confirm_headline(crop: &Crop, readings: &[String; 2]) -> Option<String> {
+    if readings.iter().any(|s| !s.chars().any(char::is_alphabetic))
+        || !readings.iter().any(|s| {
+            s.chars().filter(|c| c.is_uppercase()).count() >= 3
+                && !s.chars().any(char::is_lowercase)
+        })
+    {
+        return None;
+    }
+    let longest = readings
+        .iter()
+        .map(|s| s.split_whitespace().count())
+        .max()?;
+    let mut confidence = 85.;
+    let mut result = None;
+    for (id, text) in readings.iter().enumerate() {
+        if text.split_whitespace().count() < longest
+            || !text.chars().any(|c| {
+                if id == 0 {
+                    c.is_ascii_uppercase()
+                } else {
+                    matches!(c, 'А'..='Я' | 'Ё')
+                }
+            })
+        {
+            continue;
+        }
+        if let Some((alt, score)) = crate::packs::read(crop, id) {
+            if score >= confidence && alt == *text {
+                confidence = score;
+                result = Some(alt);
+            }
+        }
+    }
+    result
+}
+
 fn engines() -> Vec<(String, Language)> {
     let mut langs = Vec::new();
     if let Ok(installed) = OcrEngine::AvailableRecognizerLanguages() {
@@ -329,6 +446,7 @@ pub fn recognize(mut crop: Crop, source: Option<usize>) -> Result<String, &'stat
         }
     }
     let mut best = String::new();
+    let mut readings = [String::new(), String::new()];
     let mut found = false;
     let mut rank = i32::MIN;
     for (code, lang) in &langs {
@@ -344,6 +462,9 @@ pub fn recognize(mut crop: Crop, source: Option<usize>) -> Result<String, &'stat
             found = true;
             if let Ok(text) = read(&engine, &image, &crop.stroke) {
                 let n = score(&text, code);
+                if source.is_none() && matches!(code.as_str(), "en" | "ru") {
+                    readings[usize::from(code == "ru")] = text.clone();
+                }
                 if n > rank || (requested == Some(&code) && !text.is_empty()) {
                     rank = n;
                     best = text;
@@ -355,6 +476,11 @@ pub fn recognize(mut crop: Crop, source: Option<usize>) -> Result<String, &'stat
         }
     }
     let _ = image.Close();
+    if readings.contains(&best) {
+        if let Some(confirmed) = confirm_headline(&crop, &readings) {
+            return Ok(confirmed);
+        }
+    }
     // Recheck small Latin glyphs with the English model. In particular,
     // compare m with rn without performing a blanket text substitution.
     if (source.is_none() || source == Some(0))

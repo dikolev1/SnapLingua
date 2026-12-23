@@ -1,6 +1,6 @@
 [package]
 name = "snaplingua"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 authors = ["dikolev1"]
 description = "A small Windows tray translator for on-screen text"

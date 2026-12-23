@@ -221,6 +221,19 @@ fn overlay() {
                 )
             });
         }
+        // A populated Alt+T result should start translation right away.
+        app.event(Event::Selection("Improved detection".into()));
+        assert_eq!(view::value(h, 0), "Improved detection");
+        assert!(app.editor.busy);
+        let (id, event) = app
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .unwrap();
+        assert_eq!(id, app.request);
+        app.event(event);
+        assert!(!view::value(h, 1).is_empty());
+        app.hide();
+
         app.event(Event::Selection(String::new()));
         assert!(view::showing());
         let bottom = view::field(h, 1);
@@ -298,10 +311,38 @@ fn overlay() {
             } else {
                 app.event(Event::Read(Ok(text.clone())));
             }
-            assert!(app.editor.copied.is_some());
+            assert!(app.editor.notice.is_some());
+            assert!(!view::showing() && view::field(h, 0).is_null());
+            assert_ne!(GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE, 0);
+            assert_ne!(GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT, 0);
             assert!(!app.editor.busy);
             TEST_COPY.with(|v| assert_eq!(*v.borrow(), text));
         }
+        let mut rect = zeroed();
+        GetWindowRect(h, &mut rect);
+        app.editor.notice.as_mut().unwrap().start -= std::time::Duration::from_millis(620);
+        app.animate_notice();
+        let mut moved = zeroed();
+        GetWindowRect(h, &mut moved);
+        assert!(moved.top < rect.top);
+        let mut alpha = 0;
+        assert_ne!(
+            GetLayeredWindowAttributes(h, null_mut(), &mut alpha, null_mut()),
+            0
+        );
+        assert!(alpha < 250 && alpha > 0);
+        app.editor.notice.as_mut().unwrap().start -= std::time::Duration::from_secs(1);
+        app.animate_notice();
+        assert_eq!(IsWindowVisible(h), 0);
+        assert_eq!(
+            GetWindowLongW(h, GWL_EXSTYLE) as u32 & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE),
+            0
+        );
+        app.event(Event::Read(Err("No words touched.")));
+        assert!(app.editor.notice.is_some());
+        assert!(!view::showing() && view::field(h, 0).is_null());
+        app.command(8);
+        assert!(view::showing() && !view::field(h, 1).is_null());
         app.hide();
         tray::notify(h, app.icon, NIM_DELETE, "");
         DestroyIcon(app.icon);
@@ -462,4 +503,19 @@ fn dark_stroke() {
     };
     let result = ocr::recognize(crop, Some(0)).unwrap();
     assert_eq!(result, "can sweep across words,");
+}
+
+#[test]
+#[ignore = "requires Windows English and Russian OCR and local models"]
+fn uppercase_headlines() {
+    let _ap = ocr::Apartment::open().unwrap();
+    for text in ["BEST OF 2025", "ЛУЧШЕЕ ЗА 2025 ГОД", "SUMMER 2025"] {
+        let mut crop = unsafe { sample(text, false) };
+        for px in crop.pixels.chunks_exact_mut(4) {
+            for v in &mut px[..3] {
+                *v = 255 - *v;
+            }
+        }
+        assert_eq!(ocr::recognize(crop, None).as_deref(), Ok(text));
+    }
 }

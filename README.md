@@ -11,7 +11,7 @@ Extract the entire ZIP. Keep the `ocr` folder next to `SnapLingua.exe`. Exit an 
 | Shortcut | Action |
 | --- | --- |
 | Alt + Q | Click one word or hold the left mouse button and draw through several words to translate |
-| Alt + C | Use the same gesture to copy the original locally |
+| Alt + C | Copy the original locally and show a brief status near the pointer |
 | Alt + T | Translate the active selection, or open an empty two-way editor |
 | Ctrl + C | Copy the translation and close the card |
 | Ctrl + C + C | Hold Ctrl and tap C twice within 320 ms to copy the original and close |
@@ -26,7 +26,7 @@ Cross the middle of each word you want. Bend the line to skip other words or mov
 
 ### Choosing your language pair
 
-Choose **Primary language** and **Second language** from the tray menu. The defaults are Russian and English. Input in your primary language translates into your second language. Other input translates into your primary language.
+Choose **Primary language** and **Second language** from the tray menu. Open either ⓘ submenu for an example using your current settings. The defaults are Russian and English. Input in your primary language translates into your second language. Other input translates into your primary language.
 
 | Input with the default pair | Result |
 | --- | --- |
@@ -40,9 +40,9 @@ The last field you edit is the original. Translation starts after a 450 ms pause
 
 ## Languages and limitations
 
-The Windows package includes local OCR models for English, Russian, Kazakh, Ukrainian, Japanese, Simplified Chinese, French, German, Spanish and Korean. Windows OCR runs first where available. SnapLingua checks additional local models for missing scripts and accents. Automatic recognition and language detection can get short words wrong. Choose **Screen OCR** in the tray before another sweep to specify an OCR language.
+The Windows package includes local OCR models for English, Russian, Kazakh, Ukrainian, Japanese, Simplified Chinese, French, German, Spanish and Korean. Windows OCR runs first where available. SnapLingua checks additional local models for missing scripts and accents. When Windows returns competing English and Russian readings of an uppercase headline, SnapLingua looks for a high-confidence match from the bundled models. Automatic recognition and language detection can still get short words or stylized fonts wrong. Choose **Screen OCR** in the tray before another sweep to specify an OCR language.
 
-Alt + T reads text from the focused Windows control or accessibility API. Apps that hide selections open the empty editor instead. You can paste there or use **Translate clipboard** in the tray. Protected video, secure desktops and some exclusive full-screen apps may prevent screen capture.
+Alt + T checks the focused control and its containing document for selected text. It can also check the document under your pointer in the active window. It uses Windows accessibility APIs without simulating a copy or reading the clipboard. Apps that hide selections open the empty editor instead. You can paste there or use **Translate clipboard** in the tray. Protected video, secure desktops and some exclusive full-screen apps may prevent screen capture.
 
 ## Privacy and performance
 
@@ -50,7 +50,7 @@ Images stay on the computer. Alt + C works offline. Translation sends selected o
 
 The app keeps up to 96 translations in memory. Results can be reused for 15 minutes. Expired entries are removed on subsequent lookups. Choose **Clear translation cache** in the tray or exit to clear them. Only language preferences are saved by the app, in `%LOCALAPPDATA%\SnapLingua\languages.txt`.
 
-Alt + C retries for up to 700 ms when another app has the clipboard open. If the clipboard stays busy, the card keeps the text so you can retry.
+Alt + C retries for up to 700 ms when another app has the clipboard open. A mint **Copied** label rises and fades near the pointer after a successful write. A red label indicates an error, such as a busy clipboard or no text found. Repeat the sweep to try again.
 
 Recognition and translation run on background threads. Network requests can take a second or longer. Large screens, long selections and complex OCR models, particularly Chinese and Japanese, can push peak memory above 50 MB. The app unloads extra OCR models after use.
 
