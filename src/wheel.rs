@@ -4,6 +4,10 @@ use super::*;
 const HALF: f32 = 146.;
 const RADIUS: f32 = 131.;
 const DEAD: f32 = 19.;
+const TOP: Target = Target::Google;
+const RIGHT: Target = Target::YouTube;
+const BOTTOM: Target = Target::Claude;
+const LEFT: Target = Target::ChatGPT;
 
 pub struct Wheel {
     h: HWND,
@@ -26,16 +30,8 @@ fn direction(x: f32, y: f32, current: Target) -> Target {
     if x * x + y * y < DEAD * DEAD {
         return current;
     }
-    let horizontal = if x > 0. {
-        Target::YouTube
-    } else {
-        Target::Claude
-    };
-    let vertical = if y > 0. {
-        Target::ChatGPT
-    } else {
-        Target::Google
-    };
+    let horizontal = if x > 0. { RIGHT } else { LEFT };
+    let vertical = if y > 0. { BOTTOM } else { TOP };
     if (x.abs() - y.abs()).abs() < 3. && (current == horizontal || current == vertical) {
         return current;
     }
@@ -230,14 +226,14 @@ unsafe fn draw(dc: HDC, pixels: &mut [u32], n: i32, s: f32, chosen: Target) {
             }
             let (service, ix, iy) = if x.abs() > y.abs() {
                 if x > 0. {
-                    (Target::YouTube, 82., -11.)
+                    (RIGHT, 82., -11.)
                 } else {
-                    (Target::Claude, -82., -11.)
+                    (LEFT, -82., -11.)
                 }
             } else if y > 0. {
-                (Target::ChatGPT, 0., 69.)
+                (BOTTOM, 0., 69.)
             } else {
-                (Target::Google, 0., -94.)
+                (TOP, 0., -94.)
             };
             let active = service == chosen;
             let mut rgb = if active {
@@ -251,10 +247,10 @@ unsafe fn draw(dc: HDC, pixels: &mut [u32], n: i32, s: f32, chosen: Target) {
             if r < 25. {
                 rgb = mix(rgb, 0x283a4b, 0.5 + (24. - r) * s);
                 let (u, v) = match chosen {
-                    Target::Google => (x, -y),
-                    Target::ChatGPT => (x, y),
-                    Target::YouTube => (y, x),
-                    Target::Claude => (y, -x),
+                    TOP => (x, -y),
+                    BOTTOM => (x, y),
+                    RIGHT => (y, x),
+                    LEFT => (y, -x),
                 };
                 rgb = mix(
                     rgb,
@@ -290,10 +286,10 @@ unsafe fn draw(dc: HDC, pixels: &mut [u32], n: i32, s: f32, chosen: Target) {
     );
     let prev = SelectObject(dc, font);
     for (target, x, y) in [
-        (Target::Google, 0, -68),
-        (Target::YouTube, 82, 14),
-        (Target::ChatGPT, 0, 94),
-        (Target::Claude, -82, 14),
+        (TOP, 0, -68),
+        (RIGHT, 82, 14),
+        (BOTTOM, 0, 94),
+        (LEFT, -82, 14),
     ] {
         let mut rect = RECT {
             left: px(x - 43),
@@ -334,10 +330,10 @@ mod tests {
             assert_eq!(direction(0., 1., target), target);
             assert_eq!(direction(5., -70., target), Target::Google);
             assert_eq!(direction(88., 14., target), Target::YouTube);
-            assert_eq!(direction(21., 50., target), Target::ChatGPT);
-            assert_eq!(direction(-70., 34., target), Target::Claude);
+            assert_eq!(direction(21., 50., target), Target::Claude);
+            assert_eq!(direction(-70., 34., target), Target::ChatGPT);
         }
-        assert_eq!(direction(90., 89., Target::ChatGPT), Target::ChatGPT);
+        assert_eq!(direction(90., 89., Target::Claude), Target::Claude);
         assert_eq!(direction(90., 89., Target::YouTube), Target::YouTube);
     }
 }

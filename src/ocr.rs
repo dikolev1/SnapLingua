@@ -398,9 +398,28 @@ fn engines() -> Vec<(String, Language)> {
 // Light text on a dark screen is easy to merge at UI font sizes. Normalize
 // it to dark ink on a light background, retaining anti-aliased edges.
 fn normalize(crop: &mut Crop) {
+    // Use the same channel rule for contrast estimation and conversion.
+    // A saturated link may have almost no red even beside white punctuation.
+    let intensity = |p: &[u8]| {
+        let [b, g, r] = [i32::from(p[0]), i32::from(p[1]), i32::from(p[2])];
+        let peak = b.max(g).max(r);
+        let chroma = peak - b.min(g).min(r);
+        // Preserve the previous response to translucent mint highlights
+        // while fading in the strongest channel for saturated glyphs.
+        let base = if g > r + 18 && b > r + 8 {
+            r
+        } else {
+            (r + 2 * g + b) / 4
+        };
+        // Keep red annotations at their normal luminance.
+        if r == peak {
+            return base as u8;
+        }
+        (base + (peak - base) * (chroma - 48).clamp(0, 40) / 40) as u8
+    };
     let mut histogram = [0usize; 256];
     for p in crop.pixels.chunks_exact(4) {
-        histogram[p[2] as usize] += 1;
+        histogram[intensity(p) as usize] += 1;
     }
     let total = crop.pixels.len() / 4;
     if histogram[..85].iter().sum::<usize>() * 2 <= total {
@@ -419,13 +438,7 @@ fn normalize(crop: &mut Crop) {
     }
     let midpoint = (high as i32 * 2 / 3).clamp(80, 140);
     for px in crop.pixels.chunks_exact_mut(4) {
-        let [b, g, r] = [px[0] as i32, px[1] as i32, px[2] as i32];
-        let intensity = if g > r + 18 && b > r + 8 {
-            r
-        } else {
-            (r + 2 * g + b) / 4
-        };
-        let value = (128 + (midpoint - intensity) * 4).clamp(0, 255) as u8;
+        let value = (128 + (midpoint - i32::from(intensity(px))) * 4).clamp(0, 255) as u8;
         px[..3].fill(value);
     }
 }
@@ -508,5 +521,31 @@ pub fn recognize(mut crop: Crop, source: Option<usize>) -> Result<String, &'stat
         Err("No words touched. Try another stroke or change the language.")
     } else {
         Ok(best)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn colored_ink_and_light_punctuation_survive_together() {
+        // BGRA samples for a dark panel, colored links and pale punctuation.
+        let mut crop = Crop {
+            w: 10,
+            h: 1,
+            stroke: Stroke::default(),
+            pixels: [
+                [23, 24, 26, 255].repeat(6),
+                vec![
+                    255, 156, 51, 255, 60, 232, 55, 255, 242, 95, 24, 255, 217, 217, 217, 255,
+                ],
+            ]
+            .concat(),
+        };
+        normalize(&mut crop);
+        for (i, p) in crop.pixels.chunks_exact(4).enumerate() {
+            let shade = if i < 6 { 255 } else { 0 };
+            assert_eq!(p, [shade, shade, shade, 255]);
+        }
     }
 }

@@ -133,6 +133,16 @@ pub fn supplement(crop: &Crop, native: String, missing: impl Fn(usize) -> bool) 
     let mixed = native
         .split_whitespace()
         .any(|w| w.chars().skip(1).any(char::is_uppercase) && w.chars().any(char::is_lowercase));
+    // Mixed case is common in product names. When the English model
+    // independently agrees, avoid replacing the word with another script.
+    if mixed
+        && latin
+        && native.is_ascii()
+        && !missing(0)
+        && read(crop, 0).is_some_and(|(text, confidence)| confidence >= 90. && text == native)
+    {
+        return native;
+    }
     let uncertain = alpha == 0
         || (cyr && latin)
         || mixed

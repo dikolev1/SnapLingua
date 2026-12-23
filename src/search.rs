@@ -82,7 +82,6 @@ impl Press {
     }
     pub fn poll(&mut self, elapsed: Duration, held: bool) -> Option<Intent> {
         self.released |= !held;
-        let deadline = elapsed >= Duration::from_secs(2);
         if self.wheel.is_some() {
             Some(if self.released {
                 Intent::Confirm
@@ -91,9 +90,9 @@ impl Press {
             })
         } else if self.released {
             // A slow selection provider falls back to a sweep after two seconds.
-            (self.query.is_some() || deadline).then_some(Intent::Quick)
+            (self.query.is_some() || elapsed >= Duration::from_secs(2)).then_some(Intent::Quick)
         } else {
-            deadline.then_some(Intent::Wheel)
+            (elapsed >= Duration::from_millis(1200)).then_some(Intent::Wheel)
         }
     }
 }
@@ -104,9 +103,9 @@ mod tests {
     #[test]
     fn tap_and_hold_are_exclusive() {
         let mut press = Press::new(std::ptr::null_mut(), Some("text".into()));
-        assert_eq!(press.poll(Duration::from_millis(1999), true), None);
+        assert_eq!(press.poll(Duration::from_millis(1199), true), None);
         assert_eq!(
-            press.poll(Duration::from_secs(2), true),
+            press.poll(Duration::from_millis(1200), true),
             Some(Intent::Wheel)
         );
         assert_eq!(

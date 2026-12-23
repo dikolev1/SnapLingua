@@ -365,14 +365,14 @@ fn overlay() {
         app.update_search(false, center);
         let hold = |app: &mut App, text: &str| {
             let mut held = Press::new(GetForegroundWindow(), Some(text.into()));
-            held.started -= std::time::Duration::from_secs(2);
+            held.started -= std::time::Duration::from_millis(1200);
             app.press = Some(held);
             app.update_search(true, center);
             let wheel = app.press.as_ref().unwrap().wheel.as_ref().unwrap();
             assert_eq!(wheel.selected, app.settings.target);
         };
         hold(&mut app, "cancelled");
-        app.update_search(true, POINT { x: 350, y: 500 });
+        app.update_search(true, POINT { x: 200, y: 350 });
         assert_eq!(
             app.press.as_ref().unwrap().wheel.as_ref().unwrap().selected,
             Target::ChatGPT
@@ -387,7 +387,7 @@ fn overlay() {
         );
         TEST_SEARCH.with(|v| assert_eq!(v.borrow().len(), 3));
         assert_eq!(app.settings.target, Target::Google);
-        app.update_search(false, POINT { x: 200, y: 350 });
+        app.update_search(false, POINT { x: 350, y: 500 });
         assert!(app.press.is_none());
         assert_eq!(app.settings.target, Target::Claude);
         assert_eq!(Settings::load().target, Target::Claude);
@@ -607,4 +607,42 @@ fn google_search_query() {
     assert!(Target::Google.url(" \t\n").is_err());
     assert!(Target::Google.url(&"a".repeat(501)).is_err());
     assert!(Target::Google.url(&"字".repeat(250)).is_err());
+}
+
+#[test]
+#[ignore = "requires Windows English OCR"]
+fn blue_link_on_dark_background() {
+    let _ap = ocr::Apartment::open().unwrap();
+    for click in [true, false] {
+        let mut crop = unsafe { sample("GitHub.", click) };
+        let width = crop.w as usize;
+        let end = crop
+            .pixels
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(_, p)| p[0] < 128)
+            .map(|(i, _)| i % width)
+            .max()
+            .unwrap();
+        for (i, p) in crop.pixels.chunks_exact_mut(4).enumerate() {
+            let x = i % width;
+            let ink = if x + 5 < end {
+                [255, 156, 51]
+            } else {
+                [217; 3]
+            };
+            let coverage = 255 - u32::from(p[0]);
+            for channel in 0..3 {
+                p[channel] = (24 + (ink[channel] - 24) * coverage / 255) as u8;
+            }
+            // Nearby light UI content also contributes to the screen histogram.
+            if (460..570).contains(&x) && (22..28).contains(&(i / width)) {
+                p[..3].fill(220);
+            }
+        }
+        if !click {
+            crop.stroke.path = vec![(125., 72.), (end as f32, 74.)];
+        }
+        assert_eq!(ocr::recognize(crop, None).as_deref(), Ok("GitHub."));
+    }
 }
