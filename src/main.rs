@@ -7,6 +7,8 @@ mod search;
 mod stroke;
 #[cfg(test)]
 mod tests;
+mod theme;
+use theme::Theme;
 mod translate;
 mod tray;
 mod update;
@@ -180,9 +182,9 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_CTLCOLOREDIT => {
             let dc = w as HDC;
-            SetTextColor(dc, view::TEXT);
-            SetBkColor(dc, view::PANEL);
-            SetDCBrushColor(dc, view::PANEL);
+            SetTextColor(dc, theme::colors().text);
+            SetBkColor(dc, theme::colors().panel);
+            SetDCBrushColor(dc, theme::colors().panel);
             return GetStockObject(DC_BRUSH) as LRESULT;
         }
         WM_COMMAND
@@ -1144,7 +1146,26 @@ impl App {
                             );
                         }
                         _ => {
-                            if let Some(target) = tray::target_for_id(id) {
+                            if let Some(theme) = Theme::from_id(id) {
+                                let mut next = self.settings;
+                                next.theme = theme;
+                                if next.save().is_err() {
+                                    preferences::refresh(
+                                        settings_window,
+                                        self.settings,
+                                        "Could not save theme",
+                                    );
+                                    continue;
+                                }
+                                self.settings = next;
+                                theme.apply();
+                                RedrawWindow(
+                                    self.h,
+                                    null(),
+                                    null_mut(),
+                                    RDW_INVALIDATE | RDW_ALLCHILDREN,
+                                );
+                            } else if let Some(target) = tray::target_for_id(id) {
                                 self.set_target(target)
                             } else {
                                 self.command(id)
@@ -1272,10 +1293,12 @@ fn main() {
             return;
         }
         let (tx, rx) = mpsc::channel();
+        let settings = Settings::load();
+        settings.theme.apply();
         App {
             h,
             icon,
-            settings: Settings::load(),
+            settings,
             selecting: false,
             action: Action::Translate,
             press: None,

@@ -3,12 +3,6 @@ use std::cell::RefCell;
 
 pub const W: i32 = 420;
 pub const H: i32 = 340;
-pub(super) const BG: u32 = 0x261b13;
-pub const PANEL: u32 = 0x3c2e23;
-pub(super) const MINT: u32 = 0xcded75;
-pub const TEXT: u32 = 0xfffaf4;
-pub(super) const SOFT: u32 = 0xdbc2ac;
-
 #[derive(Default)]
 pub struct Card {
     pub labels: [String; 2],
@@ -190,7 +184,12 @@ impl Canvas {
         DeleteObject(font);
     }
     unsafe fn button(&self, r: RECT, label: &str, active: bool) {
-        let brush = CreateSolidBrush(if active { MINT } else { PANEL });
+        let palette = theme::colors();
+        let brush = CreateSolidBrush(if active {
+            palette.accent
+        } else {
+            palette.panel
+        });
         let old = SelectObject(self.dc, brush);
         let pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
         let radius = (16. * self.scale) as i32;
@@ -203,21 +202,22 @@ impl Canvas {
             r,
             14,
             600,
-            if active { BG } else { TEXT },
+            if active { palette.bg } else { palette.text },
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
     }
     unsafe fn paint(&self, c: &Card) {
+        let palette = theme::colors();
         let dc = self.dc;
         SetBkMode(dc, TRANSPARENT as i32);
-        fill(dc, self.rect(0, 0, W + 1, H + 1), BG);
+        fill(dc, self.rect(0, 0, W + 1, H + 1), palette.bg);
         let single = DT_SINGLELINE | DT_VCENTER;
         self.label(
             "SnapLingua",
             self.rect(19, 6, 130, 28),
             16,
             700,
-            MINT,
+            palette.accent,
             single,
         );
         self.label(
@@ -225,7 +225,7 @@ impl Canvas {
             self.rect(180, 7, 184, 27),
             12,
             500,
-            SOFT,
+            palette.soft,
             single | DT_RIGHT,
         );
         self.label(
@@ -233,13 +233,13 @@ impl Canvas {
             self.rect(373, 2, 34, 34),
             22,
             400,
-            SOFT,
+            palette.soft,
             single | DT_CENTER,
         );
         for i in 0..2 {
             let y = 39 + 108 * i;
             let r = self.rect(16, y, 388, 99);
-            let brush = CreateSolidBrush(PANEL);
+            let brush = CreateSolidBrush(palette.panel);
             let old = SelectObject(dc, brush);
             let pen = SelectObject(dc, GetStockObject(NULL_PEN));
             let curve = (19. * self.scale) as i32;
@@ -252,7 +252,7 @@ impl Canvas {
                 self.rect(28, y + 4, 254, 26),
                 14,
                 600,
-                MINT,
+                palette.accent,
                 single,
             );
             self.label(
@@ -270,7 +270,7 @@ impl Canvas {
                 self.rect(285, y + 4, 106, 26),
                 12,
                 400,
-                SOFT,
+                palette.soft,
                 single | DT_RIGHT,
             );
         }
@@ -279,7 +279,7 @@ impl Canvas {
             self.rect(20, 251, 382, 28),
             13,
             400,
-            if c.error { 0xb8baff } else { SOFT },
+            if c.error { palette.error } else { palette.soft },
             single,
         );
         self.button(self.rect(16, 284, 185, 39), "Copy original", false);
@@ -287,13 +287,14 @@ impl Canvas {
     }
 }
 pub unsafe fn paint(hwnd: HWND) {
+    let palette = theme::colors();
     let mut ps: PAINTSTRUCT = zeroed();
     let dc = BeginPaint(hwnd, &mut ps);
     SCENE.with(|v| match &*v.borrow() {
         Scene::Select(points) => {
             fill(dc, ps.rcPaint, 0x1c1007);
             if points.len() > 1 {
-                let pen = CreatePen(PS_SOLID, 7, MINT);
+                let pen = CreatePen(PS_SOLID, 7, palette.accent);
                 let old = SelectObject(dc, pen);
                 Polyline(dc, points.as_ptr(), points.len() as i32);
                 SelectObject(dc, old);
@@ -303,14 +304,14 @@ pub unsafe fn paint(hwnd: HWND) {
         Scene::Notice { text, error, scale } => {
             let mut r = zeroed();
             GetClientRect(hwnd, &mut r);
-            fill(dc, r, if *error { 0x3432b6 } else { MINT });
+            fill(dc, r, if *error { 0x3432b6 } else { palette.accent });
             SetBkMode(dc, TRANSPARENT as i32);
             Canvas { dc, scale: *scale }.label(
                 text,
                 r,
                 14,
                 600,
-                if *error { TEXT } else { BG },
+                if *error { 0xffffff } else { palette.bg },
                 DT_CENTER | DT_SINGLELINE | DT_VCENTER,
             );
         }

@@ -1,13 +1,10 @@
 //! Modeless preferences. Native buttons keep keyboard navigation and accessible names.
 use super::*;
 use std::cell::Cell;
-use view::{Canvas, BG, MINT, SOFT, TEXT};
+use view::Canvas;
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED};
 const W: i32 = 520;
-const H: i32 = 620;
-const CARD: u32 = 0x35291e;
-const FIELD: u32 = 0x49392b;
-const LINE: u32 = 0x453628;
+const H: i32 = 700;
 const MID: u32 = DT_VCENTER | DT_SINGLELINE;
 const CENTER: u32 = MID | DT_CENTER;
 pub const OPEN: usize = 13;
@@ -27,10 +24,13 @@ const BUTTONS: &[(usize, i32, i32, i32, i32, &str)] = &[
     (401, 153, 335, 103, 38, "YouTube"),
     (402, 264, 335, 103, 38, "ChatGPT"),
     (403, 375, 335, 103, 38, "Claude"),
-    (9, 428, 427, 50, 32, "Automatic updates"),
-    (10, 322, 474, 156, 32, "Check for updates"),
-    (5, 366, 520, 112, 32, "Clear cache"),
-    (6, 20, 573, 134, 34, "Help and privacy"),
+    (500, 155, 418, 103, 38, "Default"),
+    (501, 266, 418, 103, 38, "Light"),
+    (502, 377, 418, 101, 38, "Dark"),
+    (9, 428, 507, 50, 32, "Automatic updates"),
+    (10, 322, 554, 156, 32, "Check for updates"),
+    (5, 366, 600, 112, 32, "Clear cache"),
+    (6, 20, 653, 134, 34, "Help and privacy"),
     (CLOSE, 456, 20, 40, 36, "Close settings"),
 ];
 #[derive(Clone, Copy)]
@@ -56,12 +56,13 @@ impl Canvas {
 }
 impl Panel {
     unsafe fn paint(self, dc: HDC) {
+        let palette = self.s.theme.palette();
         let c = Canvas {
             dc,
             scale: self.scale,
         };
         SetBkMode(dc, TRANSPARENT as i32);
-        view::fill(dc, c.rect(0, 0, W, H), BG);
+        view::fill(dc, c.rect(0, 0, W, H), palette.bg);
         let icon = c.rect(25, 20, 36, 36);
         DrawIconEx(
             dc,
@@ -77,16 +78,16 @@ impl Panel {
         let text = |s: &str, x, y, w, h, size, weight, color| {
             c.label(s, c.rect(x, y, w, h), size, weight, color, MID)
         };
-        text("Settings", 74, 15, 180, 42, 26, 650, TEXT);
-        text("SnapLingua", 184, 22, 160, 34, 14, 500, SOFT);
-        for (y, h) in [(76, 196), (286, 104), (404, 162)] {
-            c.tile(24, y, 472, h, 14, CARD);
+        text("Settings", 74, 15, 180, 42, 26, 650, palette.text);
+        text("SnapLingua", 184, 22, 160, 34, 14, 500, palette.soft);
+        for (y, h) in [(76, 196), (286, 104), (404, 66), (484, 162)] {
+            c.tile(24, y, 472, h, 14, palette.card);
         }
         for (t, y) in [("Languages", 86), ("Search destination", 297)] {
-            text(t, 42, y, 206, 26, 17, 600, MINT);
+            text(t, 42, y, 206, 26, 17, 600, palette.accent);
         }
-        text("Primary language", 42, 111, 194, 23, 13, 500, SOFT);
-        text("Second language", 284, 111, 194, 23, 13, 500, SOFT);
+        text("Primary language", 42, 111, 194, 23, 13, 500, palette.soft);
+        text("Second language", 284, 111, 194, 23, 13, 500, palette.soft);
         text(
             &format!(
                 "{}  →  {}      •      Other languages  →  {}",
@@ -98,9 +99,9 @@ impl Panel {
             27,
             13,
             400,
-            SOFT,
+            palette.soft,
         );
-        text("Screen OCR", 42, 217, 215, 22, 15, 600, TEXT);
+        text("Screen OCR", 42, 217, 215, 22, 15, 600, palette.text);
         text(
             "Language of text in images",
             42,
@@ -109,51 +110,56 @@ impl Panel {
             19,
             13,
             400,
-            SOFT,
+            palette.soft,
         );
-        for y in [210, 466, 512] {
-            view::fill(dc, c.rect(42, y, 436, 1), LINE);
+        for y in [210, 546, 592] {
+            view::fill(dc, c.rect(42, y, 436, 1), palette.line);
         }
         c.label(
             "Hold Alt+G for 1.2 s to switch",
             c.rect(243, 297, 235, 26),
             13,
             400,
-            SOFT,
+            palette.soft,
             MID | DT_RIGHT,
         );
-        text("Automatic updates", 42, 418, 335, 25, 15, 600, TEXT);
+        text("Theme", 42, 418, 105, 38, 17, 600, palette.accent);
+        text("Automatic updates", 42, 498, 335, 25, 15, 600, palette.text);
         text(
             "Check GitHub at startup and once a day",
             42,
-            440,
+            520,
             360,
             19,
             13,
             400,
-            SOFT,
+            palette.soft,
         );
         text(
             concat!("SnapLingua  v", env!("CARGO_PKG_VERSION")),
             42,
-            473,
+            553,
             284,
             33,
             14,
             500,
-            TEXT,
+            palette.text,
         );
-        text("Translation cache", 42, 519, 318, 34, 14, 500, TEXT);
+        text("Translation cache", 42, 599, 318, 34, 14, 500, palette.text);
         c.label(
             if self.status.is_empty() {
                 "Translation by MyMemory"
             } else {
                 self.status
             },
-            c.rect(160, 571, 336, 38),
+            c.rect(160, 651, 336, 38),
             13,
             400,
-            if self.status.is_empty() { SOFT } else { MINT },
+            if self.status.is_empty() {
+                palette.soft
+            } else {
+                palette.accent
+            },
             MID | DT_RIGHT,
         );
     }
@@ -177,37 +183,85 @@ impl Panel {
         let Some(&(_, _, _, w, h, name)) = BUTTONS.iter().find(|b| b.0 == id) else {
             return;
         };
+        let palette = self.s.theme.palette();
+        // Composite the whole button before displaying a different palette.
+        let width = d.rcItem.right - d.rcItem.left;
+        let height = d.rcItem.bottom - d.rcItem.top;
+        let buffer = CreateCompatibleDC(d.hDC);
+        let bitmap = CreateCompatibleBitmap(d.hDC, width, height);
+        let old = SelectObject(buffer, bitmap);
         let c = Canvas {
-            dc: d.hDC,
+            dc: buffer,
             scale: self.scale,
         };
         SetBkMode(c.dc, TRANSPARENT as i32);
         view::fill(
             c.dc,
             d.rcItem,
-            if matches!(id, 6 | CLOSE) { BG } else { CARD },
+            if matches!(id, 6 | CLOSE) {
+                palette.bg
+            } else {
+                palette.card
+            },
         );
         let field = if d.itemState & ODS_SELECTED != 0 {
-            0x62503b
+            palette.pressed
         } else {
-            FIELD
+            palette.field
         };
         match id {
             PRIMARY | SECOND | OCR => {
                 c.tile(0, 0, w, h, 8, field);
-                c.label(self.value(id), c.rect(13, 0, w - 42, h), 15, 600, TEXT, MID);
-                c.label("▾", c.rect(w - 32, 0, 26, h), 16, 600, MINT, CENTER);
+                c.label(
+                    self.value(id),
+                    c.rect(13, 0, w - 42, h),
+                    15,
+                    600,
+                    palette.text,
+                    MID,
+                );
+                c.label(
+                    "▾",
+                    c.rect(w - 32, 0, 26, h),
+                    16,
+                    600,
+                    palette.accent,
+                    CENTER,
+                );
             }
             9 => {
                 let on = self.s.updates;
-                c.tile(3, 4, 44, 24, 12, if on { MINT } else { 0x796955 });
+                c.tile(
+                    3,
+                    4,
+                    44,
+                    24,
+                    12,
+                    if on { palette.accent } else { palette.off },
+                );
                 c.tile(
                     if on { 26 } else { 6 },
                     7,
                     18,
                     18,
                     9,
-                    if on { BG } else { TEXT },
+                    if on { palette.bg } else { palette.text },
+                );
+            }
+            500..=502 => {
+                let option = Theme::from_id(id).unwrap();
+                let active = option == self.s.theme;
+                c.tile(0, 0, w, h, 8, if active { palette.accent } else { field });
+                let sample = option.palette();
+                c.tile(11, 11, 16, 16, 8, sample.bg);
+                c.tile(15, 15, 8, 8, 4, sample.accent);
+                c.label(
+                    name,
+                    c.rect(30, 0, w - 36, h),
+                    14,
+                    600,
+                    if active { palette.bg } else { palette.text },
+                    CENTER,
                 );
             }
             SWAP | 6 | CLOSE => {
@@ -221,19 +275,23 @@ impl Panel {
                     d.rcItem,
                     size,
                     500,
-                    if id == CLOSE { SOFT } else { MINT },
+                    if id == CLOSE {
+                        palette.soft
+                    } else {
+                        palette.accent
+                    },
                     CENTER,
                 );
             }
             _ => {
                 let active = tray::target_for_id(id) == Some(self.s.target);
-                c.tile(0, 0, w, h, 8, if active { MINT } else { field });
+                c.tile(0, 0, w, h, 8, if active { palette.accent } else { field });
                 c.label(
                     name,
                     d.rcItem,
                     14,
                     600,
-                    if active { BG } else { TEXT },
+                    if active { palette.bg } else { palette.text },
                     CENTER,
                 );
             }
@@ -241,6 +299,10 @@ impl Panel {
         if d.itemState & (ODS_FOCUS | ODS_NOFOCUSRECT) == ODS_FOCUS {
             DrawFocusRect(c.dc, &d.rcItem);
         }
+        BitBlt(d.hDC, 0, 0, width, height, buffer, 0, 0, SRCCOPY);
+        SelectObject(buffer, old);
+        DeleteObject(bitmap);
+        DeleteDC(buffer);
     }
 }
 unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -327,14 +389,19 @@ pub unsafe fn refresh(h: HWND, s: Settings, status: &'static str) {
         let value = panel.value(id);
         let title = if !value.is_empty() {
             format!("{name}, {value}")
-        } else if tray::target_for_id(id) == Some(s.target) {
+        } else if tray::target_for_id(id) == Some(s.target) || Theme::from_id(id) == Some(s.theme) {
             format!("{name}, selected")
         } else {
             name.into()
         };
         SetWindowTextW(GetDlgItem(h, id as i32), wide(&title).as_ptr());
     }
-    RedrawWindow(h, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
+    RedrawWindow(
+        h,
+        null(),
+        null_mut(),
+        RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+    );
 }
 pub unsafe fn open(main: HWND, icon: HICON, s: Settings) -> HWND {
     let (area, dpi) = monitor_layout(cursor());
@@ -464,7 +531,16 @@ fn settings_controls() {
         msg.wParam = VK_TAB as usize;
         assert!(dispatch(h, &msg));
         assert_eq!(GetFocus(), GetDlgItem(h, PRIMARY as i32));
-        for (id, expected) in [(SWAP, 200 + s.second), (9, 9), (403, 403), (5, 5), (10, 10)] {
+        for (id, expected) in [
+            (500, 500),
+            (501, 501),
+            (502, 502),
+            (SWAP, 200 + s.second),
+            (9, 9),
+            (403, 403),
+            (5, 5),
+            (10, 10),
+        ] {
             SendMessageW(GetDlgItem(h, id as i32), BM_CLICK, 0, 0);
             assert_ne!(
                 PeekMessageW(&mut msg, null_mut(), CHANGE, CHANGE, PM_REMOVE),

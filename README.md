@@ -38,7 +38,9 @@ Your browser opens the chosen service with your text in the URL. Google and YouT
 
 Left-click the tray icon to open Settings. Changes save immediately. Right-click the icon for quick actions, Settings and Exit.
 
-![SnapLingua Settings showing languages, screen OCR, search destination, updates and cache](docs/settings.png)
+Under **Theme**, choose **Default** for the original navy and mint, **Light** for white and teal, or **Dark** for charcoal and aqua. Your choice applies immediately to Settings, translation cards and the Alt+G wheel.
+
+![SnapLingua Settings showing languages, screen OCR, search destination, themes, updates and cache](docs/settings.png)
 
 ### Automatic updates
 

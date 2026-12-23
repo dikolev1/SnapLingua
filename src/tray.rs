@@ -8,6 +8,7 @@ pub struct Settings {
     pub second: usize,
     pub updates: bool,
     pub target: Target,
+    pub theme: Theme,
 }
 #[cfg(test)]
 pub(crate) fn path() -> Option<PathBuf> {
@@ -49,6 +50,14 @@ impl Settings {
             second,
             updates: vals.next() != Some("manual"),
             target: Target::parse(vals.next().unwrap_or_default()),
+            theme: vals
+                .next()
+                .and_then(|value| {
+                    Theme::ALL
+                        .into_iter()
+                        .find(|t| t.name().eq_ignore_ascii_case(value))
+                })
+                .unwrap_or_default(),
         }
     }
     pub fn choose(&mut self, id: usize) {
@@ -73,12 +82,13 @@ impl Settings {
     }
     pub fn serialize(self) -> String {
         format!(
-            "{} {} {} {} {}",
+            "{} {} {} {} {} {}",
             self.from.map(|i| LANG[i].0).unwrap_or("auto"),
             LANG[self.to].0,
             LANG[self.second].0,
             if self.updates { "auto" } else { "manual" },
-            self.target.name()
+            self.target.name(),
+            self.theme.name()
         )
     }
     pub fn save(self) -> std::io::Result<()> {
@@ -175,6 +185,32 @@ pub unsafe fn help(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn theme_persistence() {
+        let mut s = Settings::parse("ko fr de manual Claude");
+        assert_eq!(s.theme, Theme::Default);
+        for t in Theme::ALL {
+            s.theme = t;
+            s.save().unwrap();
+            let stored = Settings::load();
+            assert_eq!(
+                (
+                    stored.theme,
+                    stored.target,
+                    stored.from,
+                    stored.to,
+                    stored.second,
+                    stored.updates
+                ),
+                (t, Target::Claude, Some(9), 6, 7, false)
+            );
+        }
+        std::fs::remove_file(path().unwrap()).unwrap();
+        assert_eq!(
+            Settings::parse("ko fr de manual Google future").theme,
+            Theme::Default
+        );
+    }
     #[test]
     fn targets_and_preferences() {
         assert_eq!(Settings::parse("auto ru en auto").target, Target::Google);

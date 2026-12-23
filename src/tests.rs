@@ -162,6 +162,7 @@ fn overlay() {
                 second: 0,
                 updates: false,
                 target: Target::Google,
+                theme: Theme::Default,
             },
             selecting: false,
             action: Action::Translate,

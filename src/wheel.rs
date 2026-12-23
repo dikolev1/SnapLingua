@@ -157,8 +157,9 @@ impl Wheel {
 }
 
 // RGB values for the 32-bit DIB. Only the shadow and outer edge use alpha.
-const INK: u32 = 0x10202b;
-const MINT: u32 = 0x75edcd;
+fn rgb(color: u32) -> u32 {
+    color.swap_bytes() >> 8
+}
 fn mix(a: u32, b: u32, t: f32) -> u32 {
     let t = (t.clamp(0., 1.) * 256.) as u32;
     let channel =
@@ -170,14 +171,21 @@ fn segment(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
     ((x - ax - dx * t).powi(2) + (y - ay - dy * t).powi(2)).sqrt()
 }
-fn icon(service: Target, x: f32, y: f32, bg: u32, chosen: bool, s: f32) -> u32 {
+fn icon(service: Target, x: f32, y: f32, bg: u32, chosen: bool, s: f32, theme: Theme) -> u32 {
+    let accent = rgb(theme.palette().accent);
     let fg = if chosen {
-        INK
+        if theme == Theme::Light {
+            0xffffff
+        } else {
+            0x10202b
+        }
     } else {
         match service {
+            Target::Google if theme == Theme::Light => 0x246ad9,
+            Target::Claude if theme == Theme::Light => 0xbc4a27,
             Target::Google => 0x94c5ff,
             Target::YouTube => 0xff5967,
-            Target::ChatGPT => MINT,
+            Target::ChatGPT => accent,
             Target::Claude => 0xff9b75,
         }
     };
@@ -192,7 +200,7 @@ fn icon(service: Target, x: f32, y: f32, bg: u32, chosen: bool, s: f32) -> u32 {
             let triangle = (-3.5 - x).max(y.abs() + 0.58 * x - 3.);
             mix(
                 tint(d),
-                if chosen { MINT } else { 0xffffff },
+                if chosen { accent } else { 0xffffff },
                 0.5 - triangle * s,
             )
         }
@@ -213,6 +221,14 @@ fn icon(service: Target, x: f32, y: f32, bg: u32, chosen: bool, s: f32) -> u32 {
 }
 
 unsafe fn draw(dc: HDC, pixels: &mut [u32], n: i32, s: f32, chosen: Target) {
+    let theme = theme::current();
+    let palette = theme.palette();
+    let accent = rgb(palette.accent);
+    let (top, bottom, border, hub, edge_color) = match theme {
+        Theme::Default => (0x253748, 0x172332, 0x0b141f, 0x283a4b, 0x506274),
+        Theme::Light => (0xffffff, 0xe8f1f5, 0xc4d4dd, 0xffffff, 0x91a6b2),
+        Theme::Dark => (0x29292d, 0x161619, 0x070709, 0x302e32, 0x46444c),
+    };
     let coord = |v: i32| (v as f32 + 0.5 - n as f32 * 0.5) / s;
     for (row, line) in pixels.chunks_exact_mut(n as usize).enumerate() {
         let y = coord(row as i32);
@@ -237,15 +253,15 @@ unsafe fn draw(dc: HDC, pixels: &mut [u32], n: i32, s: f32, chosen: Target) {
             };
             let active = service == chosen;
             let mut rgb = if active {
-                MINT
+                accent
             } else {
-                mix(0x253748, 0x172332, (y + RADIUS) / (2. * RADIUS))
+                mix(top, bottom, (y + RADIUS) / (2. * RADIUS))
             };
             let gap = (x.abs() - y.abs()).abs() * 0.7071;
-            rgb = mix(rgb, 0x0b141f, 0.5 + (1.3 - gap) * s);
-            rgb = mix(rgb, 0x0b141f, 0.5 + (28. - r) * s);
+            rgb = mix(rgb, border, 0.5 + (1.3 - gap) * s);
+            rgb = mix(rgb, border, 0.5 + (28. - r) * s);
             if r < 25. {
-                rgb = mix(rgb, 0x283a4b, 0.5 + (24. - r) * s);
+                rgb = mix(rgb, hub, 0.5 + (24. - r) * s);
                 let (u, v) = match chosen {
                     TOP => (x, -y),
                     BOTTOM => (x, y),
@@ -254,14 +270,14 @@ unsafe fn draw(dc: HDC, pixels: &mut [u32], n: i32, s: f32, chosen: Target) {
                 };
                 rgb = mix(
                     rgb,
-                    MINT,
+                    accent,
                     0.5 + (1.75 - segment(u.abs(), v, 0., 6., 8., -2.)) * s,
                 );
             }
             if (x - ix).abs() < 16. && (y - iy).abs() < 16. {
-                rgb = icon(service, x - ix, y - iy, rgb, active, s);
+                rgb = icon(service, x - ix, y - iy, rgb, active, s, theme);
             }
-            rgb = mix(rgb, 0x506274, 0.5 + (1. - edge) * s);
+            rgb = mix(rgb, edge_color, 0.5 + (1. - edge) * s);
             let coverage = (0.5 + edge * s).clamp(0., 1.);
             *pixel = mix(0, rgb, coverage) | (((100. + 155. * coverage) as u32) << 24);
         }
@@ -297,7 +313,14 @@ unsafe fn draw(dc: HDC, pixels: &mut [u32], n: i32, s: f32, chosen: Target) {
             right: px(x + 43),
             bottom: px(y + 12),
         };
-        SetTextColor(dc, if target == chosen { 0x2b2010 } else { 0xfffaf4 });
+        SetTextColor(
+            dc,
+            if target == chosen {
+                palette.bg
+            } else {
+                palette.text
+            },
+        );
         DrawTextW(
             dc,
             wide(target.name()).as_mut_ptr(),
