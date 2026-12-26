@@ -38,6 +38,8 @@ Your browser opens the chosen service with your text in the URL. Google and YouT
 
 Left-click the tray icon to open Settings. Changes save immediately. Right-click the icon for quick actions, Settings and Exit.
 
+Enable **Start with Windows** to launch silently in the tray when you sign in. This setting applies to your Windows account and is off by default. If you move the app, enable it again from the new folder. Turn it off before deleting the app.
+
 Under **Theme**, choose **Default** for the original navy and mint, **Light** for white and teal, or **Dark** for charcoal and aqua. Your choice applies immediately to Settings, translation cards and the Alt+G wheel.
 
 ![SnapLingua Settings showing languages, screen OCR, search destination, themes, updates and cache](docs/settings.png)
@@ -72,13 +74,13 @@ The last field you edit is the original. Translation starts after a 450 ms pause
 
 ## Languages and limitations
 
-The Windows package includes local OCR models for English, Russian, Kazakh, Ukrainian, Japanese, Simplified Chinese, French, German, Spanish and Korean. Windows OCR runs first where available. SnapLingua checks additional local models for missing scripts and accents. When Windows returns competing English and Russian readings of an uppercase headline, SnapLingua looks for a high-confidence match from the bundled models. Automatic recognition and language detection can still get short words or stylized fonts wrong. Choose **Screen OCR** in Settings before another sweep to specify an OCR language.
+The Windows package includes local OCR models for English, Russian, Kazakh, Ukrainian, Japanese, Simplified Chinese, French, German, Spanish and Korean. On large white or gold lettering, SnapLingua can take a wider local capture and check the selected words with the bundled OCR models. For ordinary text it uses Windows OCR first where available. SnapLingua checks additional local models for missing scripts and accents. When Windows returns competing English and Russian readings of an uppercase headline, SnapLingua looks for a high-confidence match from the bundled models. Automatic recognition and language detection can still get short words or stylized fonts wrong. Choose **Screen OCR** in Settings before another sweep to specify an OCR language.
 
 Alt + T checks the focused control and its containing document for selected text. It can also check the document under your pointer in the active window. It uses Windows accessibility APIs without simulating a copy or reading the clipboard. Apps that hide selections open the empty editor instead. You can paste there or use **Translate clipboard** in the tray. Protected video, secure desktops and some exclusive full-screen apps may prevent screen capture.
 
 ## Privacy and performance
 
-Images stay on the computer. Alt + C works offline. Translation sends selected or typed text and the language pair to [MyMemory](https://mymemory.translated.net/doc/spec.php) over HTTPS. Avoid confidential material. The service limits each request to 500 UTF-8 bytes and applies [daily usage limits](https://mymemory.translated.net/doc/usagelimits.php).
+Images stay on the computer. Alt + C works offline. Translation sends selected or typed text and the language pair to [MyMemory](https://mymemory.translated.net/doc/spec.php) over HTTPS. If the service returns broken formatting inside a word, SnapLingua can retry with the detected language and, for uppercase titles, sentence case. Avoid confidential material. The service limits each request to 500 UTF-8 bytes and applies [daily usage limits](https://mymemory.translated.net/doc/usagelimits.php).
 
 The app keeps up to 96 translations in memory. Results can be reused for 15 minutes. Expired entries are removed on subsequent lookups. Choose **Clear cache** in Settings or exit to clear them. Language, search and update preferences are saved in `%LOCALAPPDATA%\SnapLingua\languages.txt`.
 

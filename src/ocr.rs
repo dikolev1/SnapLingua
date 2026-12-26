@@ -197,7 +197,22 @@ pub struct Crop {
     pub stroke: Stroke,
 }
 
-pub unsafe fn capture(path: &[POINT]) -> Result<Crop, &'static str> {
+pub struct Capture {
+    normal: Crop,
+    wide: Option<(Crop, crate::display_text::Ink)>,
+}
+impl Capture {
+    pub fn recognize(self, source: Option<usize>) -> Result<String, &'static str> {
+        if let Some((wide, ink)) = self.wide {
+            if let Some(text) = crate::display_text::read(&wide, ink, source) {
+                return Ok(text);
+            }
+        }
+        recognize(self.normal, source)
+    }
+}
+
+pub unsafe fn capture(path: &[POINT]) -> Result<Capture, &'static str> {
     let start = *path.first().ok_or("Select a word.")?;
     let mut min = start;
     let mut max = start;
@@ -212,16 +227,42 @@ pub unsafe fn capture(path: &[POINT]) -> Result<Crop, &'static str> {
     let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
     let right = left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
     let bottom = top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    // Include the ends of words even when the sweep starts mid-glyph.
-    let (x, y, r, b) = (min.x - 180, min.y - 42, max.x + 180, max.y + 42);
-    let x = x.max(left);
-    let y = y.max(top);
-    let cw = r.min(right) - x;
-    let ch = b.min(bottom) - y;
+    let path = if click { &path[..1] } else { path };
+    // Both reads must finish before the overlay opens.
+    windows_sys::Win32::Graphics::Dwm::DwmFlush();
+    let grab = |dx, dy, zoom| {
+        let x = left.max(min.x - dx);
+        let y = top.max(min.y - dy);
+        region(
+            path,
+            x,
+            y,
+            right.min(max.x + dx) - x,
+            bottom.min(max.y + dy) - y,
+            zoom,
+        )
+    };
+    let normal = grab(180, 42, true)?;
+    let wide = if max.y - min.y <= 45 && max.x - min.x <= 2200 {
+        crate::display_text::candidate(&normal)
+            .and_then(|ink| grab(800, 96, false).ok().map(|image| (image, ink)))
+    } else {
+        None
+    };
+    Ok(Capture { normal, wide })
+}
+unsafe fn region(
+    path: &[POINT],
+    x: i32,
+    y: i32,
+    cw: i32,
+    ch: i32,
+    zoom: bool,
+) -> Result<Crop, &'static str> {
     if cw < 2 || ch < 2 {
         return Err("Sweep through the text.");
     }
-    let scale = (if ch < 130 { 3.0_f32 } else { 1.0 })
+    let scale = (if zoom && ch < 130 { 3.0_f32 } else { 1.0 })
         .min(2400.0 / cw.max(ch) as f32)
         .min((850000.0 / (cw as f32 * ch as f32)).sqrt());
     let w = ((cw as f32 * scale) as i32).max(1);
@@ -233,8 +274,6 @@ pub unsafe fn capture(path: &[POINT]) -> Result<Crop, &'static str> {
     info.bmiHeader.biPlanes = 1;
     info.bmiHeader.biBitCount = 32;
     let mut bits = null_mut();
-    // Wait for the compositor to remove the sweep before reading its pixels.
-    windows_sys::Win32::Graphics::Dwm::DwmFlush();
     let screen = GetDC(null_mut());
     let dc = CreateCompatibleDC(screen);
     let bmp = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
@@ -263,7 +302,6 @@ pub unsafe fn capture(path: &[POINT]) -> Result<Crop, &'static str> {
         stroke: Stroke {
             path: path
                 .iter()
-                .take(if click { 1 } else { path.len() })
                 .map(|p| {
                     (
                         (p.x - x) as f32 * w as f32 / cw as f32,

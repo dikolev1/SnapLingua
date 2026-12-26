@@ -1,9 +1,11 @@
 #![windows_subsystem = "windows"]
+mod display_text;
 mod http;
 mod ocr;
 mod packs;
 mod preferences;
 mod search;
+mod startup;
 mod stroke;
 #[cfg(test)]
 mod tests;
@@ -529,7 +531,7 @@ impl App {
         match crop {
             Ok(crop) => self.work(move |s| {
                 let _ap = ocr::Apartment::open();
-                Event::Read(ocr::recognize(crop, s.from))
+                Event::Read(crop.recognize(s.from))
             }),
             Err(e) => self.error(e),
         }
@@ -1113,6 +1115,12 @@ impl App {
                                 SetForegroundWindow(settings_window);
                             }
                         }
+                        preferences::STARTUP => {
+                            if let Err(message) = startup::toggle() {
+                                preferences::refresh(settings_window, self.settings, message);
+                                continue;
+                            }
+                        }
                         9 => {
                             self.settings.updates = !self.settings.updates;
                             if self.settings.save().is_err() {
@@ -1215,7 +1223,9 @@ fn main() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let name = wide("SnapLingua");
-        let updated = std::env::args_os().nth(1).is_some_and(|s| s == "--updated");
+        let arg = std::env::args_os().nth(1);
+        let updated = arg.as_deref() == Some("--updated".as_ref());
+        let at_login = arg.as_deref() == Some(startup::FLAG.as_ref());
         let mutex = wide("Local\\SnapLingua.Tray");
         let start = Instant::now();
         let lock = loop {
@@ -1227,6 +1237,9 @@ fn main() {
                 break handle;
             }
             CloseHandle(handle);
+            if at_login {
+                return;
+            }
             if !updated {
                 let hwnd = FindWindowW(name.as_ptr(), name.as_ptr());
                 if !hwnd.is_null() {
@@ -1273,7 +1286,9 @@ fn main() {
                 unavailable.push(format!("Alt+{key}"))
             }
         }
-        let info = if updated && unavailable.is_empty() {
+        let info = if at_login && unavailable.is_empty() {
+            String::new()
+        } else if updated && unavailable.is_empty() {
             format!("Updated to SnapLingua v{}.", update::VERSION)
         } else if unavailable.is_empty() {
             "Alt+Q translates with MyMemory. Alt+C copies locally. Hold Alt+G to choose where to search. Click the tray icon for settings.".into()

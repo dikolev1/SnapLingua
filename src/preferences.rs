@@ -4,11 +4,12 @@ use std::cell::Cell;
 use view::Canvas;
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED};
 const W: i32 = 520;
-const H: i32 = 700;
+const H: i32 = 732;
 const MID: u32 = DT_VCENTER | DT_SINGLELINE;
 const CENTER: u32 = MID | DT_CENTER;
 pub const OPEN: usize = 13;
 pub const CHANGE: u32 = WM_APP + 7;
+pub const STARTUP: usize = 19;
 const CLOSE: usize = 14;
 const SWAP: usize = 15;
 const PRIMARY: usize = 16;
@@ -27,10 +28,11 @@ const BUTTONS: &[(usize, i32, i32, i32, i32, &str)] = &[
     (500, 155, 418, 103, 38, "Default"),
     (501, 266, 418, 103, 38, "Light"),
     (502, 377, 418, 101, 38, "Dark"),
-    (9, 428, 507, 50, 32, "Automatic updates"),
-    (10, 322, 554, 156, 32, "Check for updates"),
-    (5, 366, 600, 112, 32, "Clear cache"),
-    (6, 20, 653, 134, 34, "Help and privacy"),
+    (STARTUP, 428, 492, 50, 32, "Start with Windows"),
+    (9, 428, 538, 50, 32, "Automatic updates"),
+    (10, 322, 584, 156, 32, "Check for updates"),
+    (5, 366, 630, 112, 32, "Clear cache"),
+    (6, 20, 685, 134, 34, "Help and privacy"),
     (CLOSE, 456, 20, 40, 36, "Close settings"),
 ];
 #[derive(Clone, Copy)]
@@ -39,6 +41,7 @@ struct Panel {
     icon: HICON,
     s: Settings,
     scale: f32,
+    startup: bool,
     status: &'static str,
 }
 thread_local! {static STATE:Cell<Option<Panel>>=const{Cell::new(None)};}
@@ -80,7 +83,7 @@ impl Panel {
         };
         text("Settings", 74, 15, 180, 42, 26, 650, palette.text);
         text("SnapLingua", 184, 22, 160, 34, 14, 500, palette.soft);
-        for (y, h) in [(76, 196), (286, 104), (404, 66), (484, 162)] {
+        for (y, h) in [(76, 196), (286, 104), (404, 66), (484, 194)] {
             c.tile(24, y, 472, h, 14, palette.card);
         }
         for (t, y) in [("Languages", 86), ("Search destination", 297)] {
@@ -112,7 +115,7 @@ impl Panel {
             400,
             palette.soft,
         );
-        for y in [210, 546, 592] {
+        for y in [210, 530, 577, 623] {
             view::fill(dc, c.rect(42, y, 436, 1), palette.line);
         }
         c.label(
@@ -124,35 +127,35 @@ impl Panel {
             MID | DT_RIGHT,
         );
         text("Theme", 42, 418, 105, 38, 17, 600, palette.accent);
-        text("Automatic updates", 42, 498, 335, 25, 15, 600, palette.text);
         text(
-            "Check GitHub at startup and once a day",
+            "Start with Windows",
             42,
-            520,
-            360,
-            19,
-            13,
-            400,
-            palette.soft,
+            490,
+            330,
+            34,
+            15,
+            600,
+            palette.text,
         );
+        text("Automatic updates", 42, 536, 330, 34, 15, 600, palette.text);
         text(
             concat!("SnapLingua  v", env!("CARGO_PKG_VERSION")),
             42,
-            553,
+            584,
             284,
             33,
             14,
             500,
             palette.text,
         );
-        text("Translation cache", 42, 599, 318, 34, 14, 500, palette.text);
+        text("Translation cache", 42, 629, 318, 34, 14, 500, palette.text);
         c.label(
             if self.status.is_empty() {
                 "Translation by MyMemory"
             } else {
                 self.status
             },
-            c.rect(160, 651, 336, 38),
+            c.rect(160, 683, 336, 38),
             13,
             400,
             if self.status.is_empty() {
@@ -163,13 +166,20 @@ impl Panel {
             MID | DT_RIGHT,
         );
     }
+    fn on(self, id: usize) -> bool {
+        if id == STARTUP {
+            self.startup
+        } else {
+            self.s.updates
+        }
+    }
     fn value(self, id: usize) -> &'static str {
         match id {
             PRIMARY => LANG[self.s.to].1,
             SECOND => LANG[self.s.second].1,
             OCR => self.s.from.map(|i| LANG[i].1).unwrap_or("Auto detect"),
-            9 => {
-                if self.s.updates {
+            STARTUP | 9 => {
+                if self.on(id) {
                     "On"
                 } else {
                     "Off"
@@ -229,8 +239,8 @@ impl Panel {
                     CENTER,
                 );
             }
-            9 => {
-                let on = self.s.updates;
+            STARTUP | 9 => {
+                let on = self.on(id);
                 c.tile(
                     3,
                     4,
@@ -383,6 +393,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
 pub unsafe fn refresh(h: HWND, s: Settings, status: &'static str) {
     let Some(mut panel) = STATE.get() else { return };
     panel.s = s;
+    panel.startup = startup::enabled();
     panel.status = status;
     STATE.set(Some(panel));
     for &(id, _, _, _, _, name) in BUTTONS {
@@ -428,6 +439,7 @@ pub unsafe fn open(main: HWND, icon: HICON, s: Settings) -> HWND {
         icon,
         s,
         scale,
+        startup: startup::enabled(),
         status: "",
     }));
     let h = CreateWindowExW(
@@ -536,6 +548,7 @@ fn settings_controls() {
             (501, 501),
             (502, 502),
             (SWAP, 200 + s.second),
+            (STARTUP, STARTUP),
             (9, 9),
             (403, 403),
             (5, 5),

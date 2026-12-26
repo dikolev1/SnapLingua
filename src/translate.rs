@@ -143,9 +143,12 @@ pub fn translate(text: &str, source: Option<usize>, target: usize) -> Answer {
             });
         }
     }
-    let path = format!("/get?q={}&langpair={from}%7C{to}", encode(text));
-    let data = crate::http::get(crate::http::Endpoint::Translation, &path).map_err(|_| NETWORK)?;
-    let value = parse(&data, from)?;
+    let value = validated(text, from, to, |query, lang| {
+        let path = format!("/get?q={}&langpair={lang}%7C{to}", encode(query));
+        let data =
+            crate::http::get(crate::http::Endpoint::Translation, &path).map_err(|_| NETWORK)?;
+        parse(&data, lang)
+    })?;
     let mut cache = CACHE.lock().unwrap();
     if cache.len() >= 96 {
         cache.pop_front();
@@ -157,6 +160,68 @@ pub fn translate(text: &str, source: Option<usize>, target: usize) -> Answer {
     });
     Ok(value)
 }
+// Some machine translations contain fragments of typesetting commands
+// embedded in words. Do not strip them: letters may also have been lost.
+fn malformed(input: &str, output: &str) -> bool {
+    let output = output.to_ascii_lowercase();
+    let input = input.to_ascii_lowercase();
+    ["mathrm", "mathbf", "mathit", "mathsf", "textbf", "textrm"]
+        .iter()
+        .any(|tag| {
+            !input.contains(tag)
+                && output.match_indices(tag).any(|(pos, _)| {
+                    let before = output[..pos].chars().next_back();
+                    let after = output[pos + tag.len()..].chars().next();
+                    let foreign = |c: char| !c.is_ascii() && c.is_alphabetic();
+                    before == Some('\\')
+                        || before.is_some_and(foreign)
+                        || after.is_some_and(foreign)
+                })
+        })
+}
+
+fn validated(
+    text: &str,
+    from: &str,
+    to: &str,
+    mut request: impl FnMut(&str, &str) -> Answer,
+) -> Answer {
+    let mut value = request(text, from)?;
+    if !malformed(text, &value.text) {
+        return Ok(value);
+    }
+    const INVALID: &str = "Invalid translation. Try editing the text or changing the language.";
+    let explicit = language(if from == "autodetect" {
+        &value.from
+    } else {
+        from
+    })
+    .map(|i| LANG[i].0)
+    .filter(|lang| *lang != to)
+    .ok_or(INVALID)?;
+    if from == "autodetect" {
+        value = request(text, explicit)?;
+        if !malformed(text, &value.text) {
+            return Ok(value);
+        }
+    }
+    // All-caps display titles can produce a different translation in sentence case.
+    if text.split_whitespace().count() > 1
+        && text.chars().any(char::is_uppercase)
+        && !text.chars().any(char::is_lowercase)
+    {
+        let mut chars = text.chars();
+        let sentence = format!("{}{}", chars.next().unwrap(), chars.as_str().to_lowercase());
+        if sentence.len() <= 500 {
+            value = request(&sentence, explicit)?;
+            if !malformed(text, &value.text) {
+                return Ok(value);
+            }
+        }
+    }
+    Err(INVALID)
+}
+
 fn parse(bytes: &[u8], from: &str) -> Answer {
     let j: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| "Invalid translation response. Try again.")?;
@@ -210,6 +275,40 @@ mod tests {
     #[test]
     fn limit() {
         assert!(translate(&"漢".repeat(167), None, 0).is_err())
+    }
+    #[test]
+    fn broken_markup_is_retried_before_caching() {
+        let phrase = "SOUL REFRACTION";
+        let bad = "ПРЕЛmathrmЕНИЕ ДУШИ";
+        let good = "ПРЕЛОМЛЕНИЕ ДУШИ";
+        let reply = |s: &str| {
+            Ok(Translation {
+                from: "en".into(),
+                text: s.into(),
+                cached: false,
+            })
+        };
+        let t = validated(phrase, "autodetect", "ru", |q, lang| {
+            assert_eq!(q, phrase);
+            if lang == "en" {
+                reply(good)
+            } else {
+                reply(bad)
+            }
+        })
+        .unwrap();
+        assert_eq!(t.text, good);
+        assert!(validated(phrase, "en", "ru", |_, _| reply(bad)).is_err());
+        assert!(
+            validated(phrase, "en", "ru", |q, _| if q == "Soul refraction" {
+                reply(good)
+            } else {
+                reply(bad)
+            })
+            .is_ok()
+        );
+        assert!(!malformed(r"\mathrm{x}", r"\mathrm{x}"));
+        assert!(!malformed("text", "версия Windows"));
     }
     #[test]
     fn replies() {
