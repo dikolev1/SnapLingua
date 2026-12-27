@@ -366,7 +366,7 @@ fn overlay() {
         app.update_search(false, center);
         let hold = |app: &mut App, text: &str| {
             let mut held = Press::new(GetForegroundWindow(), Some(text.into()));
-            held.started -= std::time::Duration::from_millis(1200);
+            held.started -= std::time::Duration::from_millis(900);
             app.press = Some(held);
             app.update_search(true, center);
             let wheel = app.press.as_ref().unwrap().wheel.as_ref().unwrap();

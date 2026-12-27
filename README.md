@@ -15,7 +15,7 @@ Download the Windows x64 **.zip** from the latest release and extract it into a 
 | Alt + T | Translate the active selection, or open an empty two-way editor |
 | Alt + S | Open a search box and type a query or AI prompt |
 | Alt + G | Search highlighted text or sweep across words using your saved destination |
-| Hold Alt + G for 1.2 seconds | Choose Google, YouTube, ChatGPT or Claude and save that choice |
+| Hold Alt + G for 0.9 seconds | Choose Google, YouTube, ChatGPT or Claude and save that choice |
 | Ctrl + C | Copy the translation and close the card |
 | Ctrl + C + C | Hold Ctrl and tap C twice within 320 ms to copy the original and close |
 | Tab | Switch destinations in quick search or move between translation fields |
@@ -31,7 +31,7 @@ Press **Alt + S** anywhere to type a search or AI prompt. **Enter** or the **Sea
 
 Highlight a phrase and tap **Alt + G** to search in your default browser. Google is the starting destination. If there is no accessible selection, click one word or sweep across several on screen. With the translation card open, Alt + G uses the original text unless you highlight part of either field.
 
-Hold **Alt + G for 1.2 seconds** and keep holding. A wheel appears around the pointer with your current destination highlighted.
+Hold **Alt + G for 0.9 seconds** and keep holding. A wheel appears around the pointer with your current destination highlighted.
 
 ![Search wheel with Google above, YouTube on the right, Claude below and ChatGPT on the left](docs/search-wheel.png)
 

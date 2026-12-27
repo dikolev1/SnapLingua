@@ -119,7 +119,7 @@ impl Panel {
             view::fill(dc, c.rect(42, y, 436, 1), palette.line);
         }
         c.label(
-            "Hold Alt+G for 1.2 s to switch",
+            "Hold Alt+G for 0.9 s to switch",
             c.rect(243, 297, 235, 26),
             13,
             400,

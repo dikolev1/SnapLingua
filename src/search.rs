@@ -82,7 +82,7 @@ impl Press {
         }
     }
     pub fn poll(&mut self, elapsed: Duration, held: bool) -> Option<Intent> {
-        const HOLD: Duration = Duration::from_millis(1200);
+        const HOLD: Duration = Duration::from_millis(900);
         // If the timer missed the threshold, a long press is still never a tap.
         // A previously released tap can keep waiting for its selection.
         if !held && !self.released && self.wheel.is_none() && elapsed >= HOLD {
@@ -110,9 +110,9 @@ mod tests {
     #[test]
     fn late_tick_does_not_submit_after_a_hold() {
         let mut held = Press::new(std::ptr::null_mut(), Some("selected".into()));
-        assert_eq!(held.poll(Duration::from_millis(1198), true), None);
+        assert_eq!(held.poll(Duration::from_millis(898), true), None);
         assert_eq!(
-            held.poll(Duration::from_millis(1205), false),
+            held.poll(Duration::from_millis(905), false),
             Some(Intent::Cancel)
         );
         let mut tap = Press::new(std::ptr::null_mut(), None);
@@ -126,9 +126,9 @@ mod tests {
     #[test]
     fn tap_and_hold_are_exclusive() {
         let mut press = Press::new(std::ptr::null_mut(), Some("text".into()));
-        assert_eq!(press.poll(Duration::from_millis(1199), true), None);
+        assert_eq!(press.poll(Duration::from_millis(899), true), None);
         assert_eq!(
-            press.poll(Duration::from_millis(1200), true),
+            press.poll(Duration::from_millis(900), true),
             Some(Intent::Wheel)
         );
         assert_eq!(
