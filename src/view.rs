@@ -3,8 +3,10 @@ use std::cell::RefCell;
 
 pub const W: i32 = 420;
 pub const H: i32 = 340;
+pub const SEARCH_H: i32 = 126;
 #[derive(Default)]
 pub struct Card {
+    pub destination: Option<Target>,
     pub labels: [String; 2],
     pub input: Option<usize>,
     pub status: String,
@@ -38,6 +40,9 @@ pub fn update(f: impl FnOnce(&mut Card)) {
 }
 pub fn showing() -> bool {
     SCENE.with(|v| matches!(*v.borrow(), Scene::Result(_)))
+}
+pub fn typing_search() -> bool {
+    SCENE.with(|v| matches!(&*v.borrow(),Scene::Result(c) if c.destination.is_some()))
 }
 pub fn scale() -> f32 {
     SCENE.with(|v| match &*v.borrow() {
@@ -92,7 +97,8 @@ pub unsafe fn editors(h: HWND, scale: f32) -> HFONT {
         0,
         wide("Segoe UI").as_ptr(),
     );
-    for i in 0..2 {
+    let search = typing_search();
+    for i in 0..if search { 1 } else { 2 } {
         let e = CreateWindowExW(
             0,
             wide("EDIT").as_ptr(),
@@ -100,11 +106,15 @@ pub unsafe fn editors(h: HWND, scale: f32) -> HFONT {
             WS_CHILD
                 | WS_VISIBLE
                 | WS_TABSTOP
-                | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
+                | if search {
+                    ES_AUTOHSCROLL as u32
+                } else {
+                    (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32
+                },
             px(28),
-            px(73 + i * 108),
-            px(364),
-            px(55),
+            px(if search { 54 } else { 73 + i * 108 }),
+            px(if search { 266 } else { 364 }),
+            px(if search { 25 } else { 55 }),
             h,
             (100 + i) as HMENU,
             GetModuleHandleW(null()),
@@ -213,7 +223,11 @@ impl Canvas {
         fill(dc, self.rect(0, 0, W + 1, H + 1), palette.bg);
         let single = DT_SINGLELINE | DT_VCENTER;
         self.label(
-            "SnapLingua",
+            if c.destination.is_some() {
+                "Quick search"
+            } else {
+                "SnapLingua"
+            },
             self.rect(19, 6, 130, 28),
             16,
             700,
@@ -221,10 +235,10 @@ impl Canvas {
             single,
         );
         self.label(
-            "MyMemory",
+            c.destination.map(Target::name).unwrap_or("MyMemory"),
             self.rect(180, 7, 184, 27),
-            12,
-            500,
+            if c.destination.is_some() { 15 } else { 12 },
+            600,
             palette.soft,
             single | DT_RIGHT,
         );
@@ -236,6 +250,23 @@ impl Canvas {
             palette.soft,
             single | DT_CENTER,
         );
+        if c.destination.is_some() {
+            self.button(self.rect(16, 42, 290, 46), "", false);
+            self.button(self.rect(314, 42, 90, 46), "Search", true);
+            self.label(
+                if c.status.is_empty() {
+                    "Tab to switch   ·   Hold Alt+G for the wheel   ·   Enter to search"
+                } else {
+                    &c.status
+                },
+                self.rect(18, 92, 384, 27),
+                13,
+                400,
+                if c.error { palette.error } else { palette.soft },
+                single,
+            );
+            return;
+        }
         for i in 0..2 {
             let y = 39 + 108 * i;
             let r = self.rect(16, y, 388, 99);

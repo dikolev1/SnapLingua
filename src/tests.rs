@@ -396,6 +396,9 @@ fn overlay() {
         app.update_search(false, POINT { x: 500, y: 350 });
         assert_eq!(Settings::load().target, Target::YouTube);
         std::fs::remove_file(tray::path().unwrap()).unwrap();
+        assert!(!app.selecting && !view::showing());
+        TEST_SEARCH.with(|v| assert_eq!(v.borrow().len(), 3));
+        app.search_or_select("");
         assert!(app.selecting && app.action == Action::Search);
         app.hide();
         app.event(Event::Read(Ok("slide\ntext".into())));
@@ -414,11 +417,36 @@ fn overlay() {
                     "https://www.google.com/search?q=phrase",
                     "https://www.google.com/search?q=original",
                     "https://www.google.com/search?q=C%2B%2B%20%26%20Rust",
-                    "https://claude.ai/new?q=selected%20text",
                     "https://www.youtube.com/results?search_query=slide%20text"
                 ]
             )
         });
+        app.command(TYPE_SEARCH);
+        assert!(view::typing_search());
+        assert_eq!(GetFocus(), view::field(h, 0));
+        assert!(view::field(h, 1).is_null());
+        app.submit_query();
+        assert!(view::typing_search() && !app.selecting);
+        view::set(h, 0, "C++ & Rust");
+        app.command(TYPE_SEARCH);
+        app.switch_destination(false);
+        assert_eq!(app.settings.target, Target::ChatGPT);
+        app.switch_destination(true);
+        assert_eq!(app.settings.target, Target::YouTube);
+        hold(&mut app, "");
+        app.update_search(false, POINT { x: 350, y: 500 });
+        assert_eq!(Settings::load().target, Target::Claude);
+        assert_eq!(view::value(h, 0), "C++ & Rust");
+        TEST_SEARCH.with(|v| assert_eq!(v.borrow().len(), 4));
+        app.submit_query();
+        assert!(!view::showing());
+        TEST_SEARCH.with(|v| {
+            assert_eq!(
+                v.borrow()[4],
+                "https://claude.ai/new?q=C%2B%2B%20%26%20Rust"
+            )
+        });
+        std::fs::remove_file(tray::path().unwrap()).unwrap();
         TEST_COPY.with(|v| assert_eq!(*v.borrow(), "Copy 11 • проверка"));
         app.command(8);
         assert!(view::showing() && app.action == Action::Translate);

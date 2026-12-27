@@ -55,13 +55,21 @@ const UNICODE: u32 = 13;
 const SEARCH: usize = 11;
 const SEARCH_TIMER: usize = 7;
 const SEARCH_SCREEN: usize = 12;
-const HOTKEYS: [(usize, char); 4] = [(1, 'Q'), (2, 'C'), (3, 'T'), (SEARCH, 'G')];
+const TYPE_SEARCH: usize = 20;
+const HOTKEYS: [(usize, char); 5] = [
+    (TYPE_SEARCH, 'S'),
+    (1, 'Q'),
+    (2, 'C'),
+    (3, 'T'),
+    (SEARCH, 'G'),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Translate,
     Copy,
     Search,
+    TypedSearch,
 }
 
 #[cfg(not(test))]
@@ -203,11 +211,13 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 let mut p = cursor();
                 ScreenToClient(h, &mut p);
                 let y = p.y as f32 / view::scale();
-                if y >= 284.
-                    || (39. ..=70.).contains(&y)
-                    || (147. ..=178.).contains(&y)
-                    || (y < 36. && p.x as f32 > 366. * view::scale())
-                {
+                let x = p.x as f32 / view::scale();
+                let clickable = if view::typing_search() {
+                    (314. ..404.).contains(&x) && (42. ..88.).contains(&y)
+                } else {
+                    y >= 284. || (39. ..=70.).contains(&y) || (147. ..=178.).contains(&y)
+                };
+                if clickable || (y < 36. && x > 366.) {
                     IDC_HAND
                 } else {
                     IDC_ARROW
@@ -415,14 +425,25 @@ impl App {
         let p = self.position;
         let (r, scale) = monitor_layout(p);
         let w = (view::W as f32 * scale).round() as i32;
-        let h = (view::H as f32 * scale).round() as i32;
+        let typed = self.action == Action::TypedSearch;
+        let height = if typed { view::SEARCH_H } else { view::H };
+        let h = (height as f32 * scale).round() as i32;
         let x = (p.x + 12).min(r.right - w - 5).max(r.left + 5);
         let y = if p.y + 20 + h < r.bottom {
             p.y + 14
         } else {
             (p.y - h - 16).max(r.top + 5)
         };
+        let (x, y) = if typed {
+            (
+                (r.left + r.right - w) / 2,
+                r.top + (r.bottom - r.top - h) / 3,
+            )
+        } else {
+            (x, y)
+        };
         view::scene(Scene::Result(Card {
+            destination: typed.then_some(self.settings.target),
             status: msg.into(),
             scale,
             ..Default::default()
@@ -468,6 +489,14 @@ impl App {
         redraw(self.h);
     }
     unsafe fn error(&mut self, msg: &str) {
+        if view::typing_search() {
+            view::update(|c| {
+                c.status = msg.into();
+                c.error = true;
+            });
+            redraw(self.h);
+            return;
+        }
         if self.action != Action::Translate {
             let label = if msg.starts_with("No ") {
                 "No text found"
@@ -613,6 +642,46 @@ impl App {
         }
     }
 
+    unsafe fn typed_search(&mut self) {
+        if !view::typing_search() {
+            self.hide();
+            self.action = Action::TypedSearch;
+            self.position = cursor();
+            self.show("");
+        }
+        SetForegroundWindow(self.h);
+        SetFocus(view::field(self.h, 0));
+    }
+    unsafe fn submit_query(&mut self) {
+        self.cancel_press();
+        let text = view::value(self.h, 0);
+        if text.trim().is_empty() {
+            self.status("Type a search or prompt first.");
+            SetFocus(view::field(self.h, 0));
+        } else {
+            self.search(&text);
+        }
+    }
+    unsafe fn switch_destination(&mut self, back: bool) {
+        let targets = Target::ALL;
+        let index = targets
+            .iter()
+            .position(|&t| t == self.settings.target)
+            .unwrap();
+        let delta = if back { targets.len() - 1 } else { 1 };
+        self.set_target(targets[(index + delta) % targets.len()]);
+        self.refresh_destination();
+    }
+    unsafe fn refresh_destination(&self) {
+        view::update(|c| {
+            c.destination = Some(self.settings.target);
+            c.status.clear();
+            c.error = false;
+        });
+        redraw(self.h);
+        SetFocus(view::field(self.h, 0));
+    }
+
     unsafe fn card_query(&self) -> String {
         ocr::edit_selection(self.h)
             .filter(|s| !s.is_empty())
@@ -624,7 +693,9 @@ impl App {
             return;
         }
         let card = view::showing() && GetForegroundWindow() == self.h;
-        let query = if card {
+        let query = if view::typing_search() {
+            Some(String::new())
+        } else if card {
             Some(self.card_query())
         } else {
             let in_sweep = self.selecting;
@@ -681,7 +752,11 @@ impl App {
         let Some(intent) = press.poll(press.started.elapsed(), held) else {
             return;
         };
-        let mut target = self.settings.target;
+        if intent == Intent::Cancel {
+            self.cancel_press();
+            return;
+        }
+        let target = self.settings.target;
         if intent == Intent::Wheel && press.wheel.is_none() {
             press.wheel = wheel::Wheel::open(point, target);
             if press.wheel.is_none() {
@@ -701,12 +776,21 @@ impl App {
             if intent != Intent::Confirm {
                 return;
             }
-            target = wheel.selected;
+            // Confirming a wheel selection never submits text, even if a
+            // selection read completed while the wheel was open.
+            let destination = wheel.selected;
+            self.cancel_press();
+            self.set_target(destination);
+            if view::typing_search() {
+                self.refresh_destination();
+            }
+            return;
         }
         let query = press.query.take().unwrap_or_default();
         self.cancel_press();
-        self.set_target(target);
-        self.search_or_select(&query);
+        if !view::typing_search() {
+            self.search_or_select(&query);
+        }
     }
 
     unsafe fn search_or_select(&mut self, query: &str) {
@@ -726,7 +810,9 @@ impl App {
             Ok(_) => "Browser unavailable",
             Err(e) => e,
         };
-        if view::showing() {
+        if view::typing_search() {
+            self.error(message);
+        } else if view::showing() {
             self.status(message);
         } else {
             self.notice(message, true);
@@ -786,6 +872,7 @@ impl App {
         match id {
             1 => self.select(Action::Translate),
             2 => self.select(Action::Copy),
+            TYPE_SEARCH => self.typed_search(),
             SEARCH_SCREEN => self.select(Action::Search),
             SEARCH => self.start_search(),
             3 | 4 | 8 => {
@@ -881,6 +968,14 @@ impl App {
         let y = ((l >> 16) as i16 as f32 / view::scale()) as i32;
         if y < 38 && x >= 365 {
             self.hide();
+            return;
+        }
+        if view::typing_search() {
+            if (314..404).contains(&x) && (42..88).contains(&y) {
+                self.submit_query();
+            } else {
+                SetFocus(view::field(self.h, 0));
+            }
             return;
         }
         if (39..72).contains(&y) || (147..180).contains(&y) {
@@ -1019,7 +1114,37 @@ impl App {
                         KillTimer(self.h, UPDATE_POLL);
                     }
                 }
-                WM_KEYDOWN | WM_SYSKEYDOWN if msg.wParam == VK_ESCAPE as usize => self.hide(),
+                WM_KEYDOWN | WM_SYSKEYDOWN if msg.wParam == VK_ESCAPE as usize => {
+                    if view::showing() && self.press.is_some() {
+                        self.cancel_press();
+                    } else {
+                        self.hide();
+                    }
+                }
+                WM_KEYDOWN
+                    if view::typing_search()
+                        && msg.hwnd == view::field(self.h, 0)
+                        && msg.wParam == VK_RETURN as usize =>
+                {
+                    if self.press.is_none() && msg.lParam & (1 << 30) == 0 {
+                        self.submit_query();
+                    }
+                }
+                WM_KEYDOWN
+                    if view::typing_search()
+                        && msg.hwnd == view::field(self.h, 0)
+                        && msg.wParam == VK_TAB as usize =>
+                {
+                    if self.press.is_none() && msg.lParam & (1 << 30) == 0 {
+                        self.switch_destination(GetKeyState(VK_SHIFT as i32) < 0);
+                        preferences::refresh(settings_window, self.settings, "");
+                    }
+                }
+                EDITED if view::typing_search() => {
+                    if msg.lParam as HWND == view::field(self.h, 0) {
+                        self.status("");
+                    }
+                }
                 WM_RBUTTONDOWN if msg.hwnd == self.h => self.hide(),
                 EDITED
                     if view::showing()
@@ -1043,6 +1168,7 @@ impl App {
                 }
                 WM_KEYDOWN
                     if view::showing()
+                        && !view::typing_search()
                         && msg.wParam == VK_C as usize
                         && GetKeyState(VK_CONTROL as i32) < 0 =>
                 {
@@ -1291,7 +1417,7 @@ fn main() {
         } else if updated && unavailable.is_empty() {
             format!("Updated to SnapLingua v{}.", update::VERSION)
         } else if unavailable.is_empty() {
-            "Alt+Q translates with MyMemory. Alt+C copies locally. Hold Alt+G to choose where to search. Click the tray icon for settings.".into()
+            "Alt+Q translates with MyMemory. Alt+C copies locally. Alt+S opens quick search. Hold Alt+G to choose where to search. Click the tray icon for settings.".into()
         } else {
             format!(
                 "Shortcut unavailable: {}. Click the tray icon for options.",

@@ -13,16 +13,21 @@ Download the Windows x64 **.zip** from the latest release and extract it into a 
 | Alt + Q | Click one word or hold the left mouse button and draw through several words to translate |
 | Alt + C | Copy the original locally and show a brief status near the pointer |
 | Alt + T | Translate the active selection, or open an empty two-way editor |
+| Alt + S | Open a search box and type a query or AI prompt |
 | Alt + G | Search highlighted text or sweep across words using your saved destination |
 | Hold Alt + G for 1.2 seconds | Choose Google, YouTube, ChatGPT or Claude and save that choice |
 | Ctrl + C | Copy the translation and close the card |
 | Ctrl + C + C | Hold Ctrl and tap C twice within 320 ms to copy the original and close |
-| Tab | Move between the two text fields |
-| Enter | Translate immediately |
+| Tab | Switch destinations in quick search or move between translation fields |
+| Enter | Submit a typed search or translate immediately |
 | Shift + Enter | Insert a line break |
 | Esc | Cancel a stroke or dismiss the card |
 
 ### Quick search
+
+Press **Alt + S** anywhere to type a search or AI prompt. **Enter** or the **Search** button submits it. Press **Tab** or **Shift + Tab** to cycle through saved destinations, or use the wheel below. The query stays in the box when you change destinations. Press **Esc** to dismiss it. The search box does not send keystrokes to MyMemory.
+
+![Quick search box with a typed query and the selected destination](docs/quick-search.png)
 
 Highlight a phrase and tap **Alt + G** to search in your default browser. Google is the starting destination. If there is no accessible selection, click one word or sweep across several on screen. With the translation card open, Alt + G uses the original text unless you highlight part of either field.
 
@@ -30,7 +35,7 @@ Hold **Alt + G for 1.2 seconds** and keep holding. A wheel appears around the po
 
 ![Search wheel with Google above, YouTube on the right, Claude below and ChatGPT on the left](docs/search-wheel.png)
 
-Move toward the service you want. **Release either key** to confirm and search. SnapLingua saves the choice for future searches, including after a restart. Press Esc before releasing to cancel. You can also change the default under **Search destination** in Settings without starting a search.
+Move toward the service you want. **Release either key** to save the destination without starting a search or a screen selection. SnapLingua saves the choice for future searches, including after a restart. Press Esc before releasing to cancel. You can also change the default under **Search destination** in Settings without starting a search.
 
 Your browser opens the chosen service with your text in the URL. Google and YouTube use their search pages. ChatGPT and Claude receive the text as a prompt. An AI site may ask you to sign in or confirm the prompt, or it may submit the prompt immediately. Avoid sensitive text. The URL may appear in browser history. Search leaves your clipboard unchanged.
 

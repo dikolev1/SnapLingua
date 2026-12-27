@@ -56,6 +56,7 @@ impl Target {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Intent {
+    Cancel,
     Quick,
     Wheel,
     Confirm,
@@ -81,6 +82,12 @@ impl Press {
         }
     }
     pub fn poll(&mut self, elapsed: Duration, held: bool) -> Option<Intent> {
+        const HOLD: Duration = Duration::from_millis(1200);
+        // If the timer missed the threshold, a long press is still never a tap.
+        // A previously released tap can keep waiting for its selection.
+        if !held && !self.released && self.wheel.is_none() && elapsed >= HOLD {
+            return Some(Intent::Cancel);
+        }
         self.released |= !held;
         if self.wheel.is_some() {
             Some(if self.released {
@@ -92,7 +99,7 @@ impl Press {
             // A slow selection provider falls back to a sweep after two seconds.
             (self.query.is_some() || elapsed >= Duration::from_secs(2)).then_some(Intent::Quick)
         } else {
-            (elapsed >= Duration::from_millis(1200)).then_some(Intent::Wheel)
+            (elapsed >= HOLD).then_some(Intent::Wheel)
         }
     }
 }
@@ -100,6 +107,22 @@ impl Press {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn late_tick_does_not_submit_after_a_hold() {
+        let mut held = Press::new(std::ptr::null_mut(), Some("selected".into()));
+        assert_eq!(held.poll(Duration::from_millis(1198), true), None);
+        assert_eq!(
+            held.poll(Duration::from_millis(1205), false),
+            Some(Intent::Cancel)
+        );
+        let mut tap = Press::new(std::ptr::null_mut(), None);
+        assert_eq!(tap.poll(Duration::from_millis(90), false), None);
+        tap.query = Some("selected".into());
+        assert_eq!(
+            tap.poll(Duration::from_millis(1300), false),
+            Some(Intent::Quick)
+        );
+    }
     #[test]
     fn tap_and_hold_are_exclusive() {
         let mut press = Press::new(std::ptr::null_mut(), Some("text".into()));
